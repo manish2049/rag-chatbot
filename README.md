@@ -2,6 +2,12 @@
 
 Turn PDF notes and images into study material: ask questions, generate MCQs, theory and numerical questions, and find important topics. The app retrieves relevant passages from your notes and sends them to an AI model to help create answers.
 
+## Host a demo on Render
+
+1. Open [Deploy to Render](https://render.com/deploy?repo=https://github.com/manish2049/rag-chatbot) and sign in. The Blueprint configures a free web service with Tesseract for English OCR.
+2. Enter your Gemini API key in the `OPENAI_API_KEY` field on Render and deploy. The Gemini endpoint and model are already set.
+3. When the service shows **Live**, open its `onrender.com` URL, upload a note, and try a question. Share the service URL with your users. Anyone with access can use the service owner's Gemini quota. Each restart clears uploaded notes.
+
 ## Run it on Windows: step by step
 
 ### 1. Download and extract the project
