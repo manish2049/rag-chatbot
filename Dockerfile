@@ -19,7 +19,7 @@ ENV HF_HOME=/opt/notewise-models \
 RUN python -c "from vector_store import download_model; download_model()" \
     && chmod -R a+rX /opt/notewise-models
 ENV HF_HUB_OFFLINE=1
-COPY --chown=10001:10001 app.py .
+COPY --chown=10001:10001 app.py ingest.py llm.py calc.py verify.py ./
 COPY --chown=10001:10001 public/ public/
 
 USER 10001:10001

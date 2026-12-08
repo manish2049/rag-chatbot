@@ -1,0 +1,376 @@
+"""Turn uploaded PDFs and images into page-numbered chunks that keep tables and numbers intact."""
+from __future__ import annotations
+
+import io
+import logging
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from statistics import median
+
+import pymupdf as fitz
+from fastapi import HTTPException
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+log = logging.getLogger("notewise.ingest")
+if hasattr(fitz, "no_recommend_layout"):
+    fitz.no_recommend_layout()
+
+MAX_PAGES = 80
+CHUNK_SIZE = 1400
+OVERLAP = 180
+OCR_DPI = 300
+Image.MAX_IMAGE_PIXELS = 30_000_000
+
+# Only repair characters that never carry meaning. NFKC would turn "x²" into "x2".
+CLEAN = str.maketrans({
+    "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
+    " ": " ", " ": " ", " ": " ", " ": " ", "­": "", "​": "", "\x00": "",
+})
+
+
+# --- layout ---------------------------------------------------------------
+
+def _pdf_spans(page) -> list[dict]:
+    spans = []
+    flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+    for block in page.get_text("dict", flags=flags)["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                text = span["text"].translate(CLEAN)
+                if text.strip():
+                    x0, y0, x1, y1 = span["bbox"]
+                    spans.append({"text": text, "x0": x0, "x1": x1, "y0": y0, "y1": y1,
+                                  "base": span["origin"][1], "size": span["size"]})
+    return spans
+
+
+def _attach_scripts(spans: list[dict]) -> list[dict]:
+    """Join raised or lowered small text to its base, so 10 with a raised 23 reads 10^23, not 1023."""
+    result: list[dict] = []
+    for span in sorted(spans, key=lambda s: s["x0"]):
+        text = span["text"].strip()
+        parent = None
+        if len(text) <= 8:
+            for other in reversed(result):
+                size = other["size"]
+                shift = other["base"] - span["base"]
+                if (span["size"] <= size * 0.8 and -0.5 * size <= span["x0"] - other["x1"] <= 0.25 * size
+                        and 0.1 * size <= abs(shift) <= 0.8 * size):
+                    parent = (other, shift)
+                    break
+        if parent is None:
+            result.append(dict(span))
+            continue
+        other, shift = parent
+        if text.lower() in {"st", "nd", "rd", "th", "tm", "®", "©"}:
+            joined = text
+        else:
+            mark = "^" if shift > 0 else "_"
+            joined = mark + (text if re.fullmatch(r"[+\-−]?\w+|[°*′]", text) else "{" + text + "}")
+        other["text"] = other["text"].rstrip() + joined + (" " if span["text"].endswith(" ") else "")
+        other["x1"] = max(other["x1"], span["x1"])
+    return result
+
+
+def _rows(spans: list[dict]) -> list[dict]:
+    """Group spans that share a visual line. Wide gaps become cell separators."""
+    rows: list[list[dict]] = []
+    for span in sorted(spans, key=lambda s: (s["base"], s["x0"])):
+        if rows and abs(span["base"] - rows[-1][0]["base"]) <= 0.45 * min(span["size"], rows[-1][0]["size"]):
+            rows[-1].append(span)
+        else:
+            rows.append([span])
+    result = []
+    for row in rows:
+        row.sort(key=lambda s: s["x0"])
+        size = median(s["size"] for s in row)
+        text, previous = "", None
+        for span in row:
+            if previous is not None:
+                gap = span["x0"] - previous["x1"]
+                if gap > 1.6 * size:
+                    text = text.rstrip() + " | "
+                elif gap > 0.15 * size and not text.endswith(" ") and not span["text"].startswith(" "):
+                    text += " "
+            text += span["text"]
+            previous = span
+        result.append({"text": re.sub(r"[ \t]+", " ", text).strip(), "top": min(s["y0"] for s in row),
+                       "base": row[0]["base"], "size": size})
+    return result
+
+
+def _reading_order(spans: list[dict], width: float) -> list[list[dict]]:
+    """Return span groups in reading order, reading two-column prose one column at a time."""
+    middle = width / 2
+    crossing = [s for s in spans if s["x0"] < middle - 5 and s["x1"] > middle + 5]
+    left = [s for s in spans if s["x1"] <= middle + 5]
+    right = [s for s in spans if s["x0"] >= middle - 5]
+
+    def prose(side):
+        return len([s for s in side if len(s["text"]) > 30 and s["x1"] - s["x0"] > width * 0.28]) >= 6
+
+    if len(crossing) > len(spans) * 0.15 or not (prose(left) and prose(right)):
+        return [spans]
+    groups, top = [], float("-inf")
+    for divider in sorted(crossing, key=lambda s: s["base"]) + [None]:
+        bottom = divider["base"] if divider else float("inf")
+        for side in (left, right):
+            part = [s for s in side if top < s["base"] <= bottom and s not in crossing]
+            if part:
+                groups.append(part)
+        if divider:
+            groups.append([divider])
+        top = bottom
+    return groups
+
+
+def _text_blocks(spans: list[dict], width: float) -> list[dict]:
+    blocks = []
+    for group in _reading_order(spans, width):
+        rows = _rows(group)
+        lines: list[dict] = []
+
+        def flush():
+            if lines:
+                tabular = len(lines) >= 2 and all(" | " in row["text"] for row in lines)
+                blocks.append({"kind": "table" if tabular else "text", "top": lines[0]["top"],
+                               "text": "\n".join(row["text"] for row in lines)})
+                lines.clear()
+
+        for row in rows:
+            if lines:
+                far = row["base"] - lines[-1]["base"] > 2.0 * max(row["size"], lines[-1]["size"])
+                if far or (" | " in row["text"]) != (" | " in lines[-1]["text"]):
+                    flush()
+            lines.append(row)
+        flush()
+    return blocks
+
+
+def _cell(text: str) -> str:
+    return re.sub(r"\s+", " ", text).replace("|", "\\|").strip()
+
+
+def _ruled_tables(page, spans: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Extract tables drawn with lines, and return the text that is not part of them."""
+    try:
+        if not page.get_drawings():
+            return [], spans
+        found = page.find_tables().tables
+    except Exception:  # Table detection is best effort; the text is still extracted below.
+        log.warning("table detection failed", exc_info=True)
+        return [], spans
+    tables, remaining = [], spans
+    for table in found:
+        rows, used = [], set()
+        for row in table.rows:
+            cells = []
+            for box in row.cells:
+                inside = []
+                if box:
+                    for span in remaining:
+                        x, y = (span["x0"] + span["x1"]) / 2, (span["y0"] + span["y1"]) / 2
+                        if id(span) not in used and box[0] <= x <= box[2] and box[1] <= y <= box[3]:
+                            inside.append(span)
+                            used.add(id(span))
+                cells.append(_cell(" ".join(r["text"] for r in _rows(inside))))
+            if any(cells):
+                rows.append(cells)
+        # A single column or row is usually a decorative box, not a table.
+        if len(rows) < 2 or max(len(r) for r in rows) < 2:
+            continue
+        lines = ["| " + " | ".join(r) + " |" for r in rows]
+        tables.append({"kind": "table", "top": table.bbox[1], "bottom": table.bbox[3], "text": "\n".join(lines)})
+        remaining = [s for s in remaining if id(s) not in used]
+    return tables, remaining
+
+
+def _page_blocks(page) -> list[dict]:
+    spans = _attach_scripts(_pdf_spans(page))
+    tables, spans = _ruled_tables(page, spans)
+    width = page.rect.width
+    blocks, top = [], float("-inf")
+    # Slot each table between the text above and below it, so captions stay with their table.
+    for table in sorted(tables, key=lambda t: t["top"]):
+        above = [s for s in spans if top < s["base"] <= table["top"]]
+        blocks.extend(_text_blocks(above, width))
+        blocks.append(table)
+        spans = [s for s in spans if s not in above]
+    blocks.extend(_text_blocks(spans, width))
+    return blocks
+
+
+# --- OCR ------------------------------------------------------------------
+
+def ocr_blocks(image: Image.Image) -> list[dict]:
+    if not shutil.which("tesseract"):
+        return []
+    image = ImageOps.exif_transpose(image).convert("L")
+    image.thumbnail((3500, 3500))
+    if max(image.size) < 1500:  # Small photos and screenshots read much better enlarged.
+        image = image.resize((image.width * 2, image.height * 2), Image.LANCZOS)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "page.png"
+        image.save(path)
+        try:
+            result = subprocess.run(["tesseract", str(path), "stdout", "tsv"], capture_output=True,
+                                    text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            return []
+    if result.returncode != 0:
+        return []
+    words, heights = [], {}
+    for line in result.stdout.splitlines()[1:]:
+        field = line.split("\t")
+        if len(field) < 12 or field[0] != "5" or not field[11].strip():
+            continue
+        left, top, wide, high = map(int, field[6:10])
+        key = tuple(field[1:5])
+        heights.setdefault(key, []).append(high)
+        words.append((key, left, top, wide, high, field[11].translate(CLEAN)))
+    spans = []
+    for key, left, top, wide, high, text in words:
+        size = max(median(heights[key]), 8)
+        spans.append({"text": text, "x0": left, "x1": left + wide, "y0": top, "y1": top + high,
+                      "base": top + high / 2, "size": size})
+    return _text_blocks(spans, image.width)
+
+
+# --- chunking -------------------------------------------------------------
+
+def _split_long(text: str, limit: int) -> list[str]:
+    """Split prose at lines, sentences, then spaces, never inside a number or word."""
+    parts = []
+    while len(text) > limit:
+        window = text[:limit]
+        cut = max((m.end() for m in re.finditer(r"[.!?;]\s+|\n", window) if m.end() > limit // 2), default=0)
+        cut = cut or window.rfind(" ") + 1 or limit
+        parts.append(text[:cut].strip())
+        text = text[cut:].strip()
+    if text:
+        parts.append(text)
+    return parts
+
+
+def _table_parts(text: str, caption: str) -> list[str]:
+    """Split a large table by rows, repeating its caption and header on every part."""
+    rows = text.split("\n")
+    header, body = rows[0], rows[1:]
+    prefix = (caption + "\n" if caption else "") + header
+    parts, current = [], []
+    for row in body:
+        if current and len(prefix) + sum(len(r) + 1 for r in current) + len(row) > CHUNK_SIZE:
+            parts.append(prefix + "\n" + "\n".join(current))
+            current = []
+        current.append(row)
+    parts.append(prefix + ("\n" + "\n".join(current) if current else ""))
+    return parts
+
+
+def _tail(text: str) -> str:
+    """The last whole sentences of a chunk, repeated so ideas spanning a boundary stay findable."""
+    if len(text) <= OVERLAP:
+        return ""
+    tail = text[-OVERLAP:]
+    match = re.search(r"[.!?]\s+|\n", tail)
+    return tail[match.end():].strip() if match else ""
+
+
+def chunk_blocks(blocks: list[dict], page: int) -> list[dict]:
+    chunks: list[str] = []
+    current = ""
+    previous = ""
+    for block in blocks:
+        text = block["text"].strip()
+        if not text:
+            continue
+        if block["kind"] == "table":
+            caption = previous.split("\n")[-1][:200] if previous else ""
+            if len(current) + len(text) + 2 <= CHUNK_SIZE:
+                current = f"{current}\n\n{text}".strip()
+            else:
+                if current:
+                    chunks.append(current)
+                parts = _table_parts(text, caption)
+                chunks.extend(parts[:-1])
+                current = parts[-1]
+            previous = ""
+            continue
+        for part in _split_long(text, CHUNK_SIZE - OVERLAP):
+            if len(current) + len(part) + 2 > CHUNK_SIZE and current:
+                chunks.append(current)
+                carry = "" if "|" in current[-OVERLAP:] else _tail(current)
+                current = f"{carry}\n{part}".strip()
+            else:
+                current = f"{current}\n\n{part}".strip()
+        previous = text
+    if current:
+        chunks.append(current)
+    return [{"page": page, "text": chunk} for chunk in chunks]
+
+
+# --- entry point ----------------------------------------------------------
+
+def _needs_ocr(page, blocks: list[dict]) -> bool:
+    length = sum(len(b["text"]) for b in blocks)
+    if length < 40:
+        return True
+    if length >= 200:
+        return False
+    covered = sum(abs(fitz.Rect(i["bbox"]) & page.rect) for i in page.get_image_info())
+    return covered > abs(page.rect) * 0.5
+
+
+def extract(data: bytes, filename: str, warnings: list[str] | None = None) -> tuple[list[dict], int]:
+    warnings = [] if warnings is None else warnings
+    chunks: list[dict] = []
+    if data.startswith(b"%PDF"):
+        try:
+            with fitz.open(stream=data, filetype="pdf") as pdf:
+                if pdf.needs_pass:
+                    raise HTTPException(400, f"{filename}: password-protected PDFs are not supported.")
+                if len(pdf) > MAX_PAGES:
+                    raise HTTPException(400, f"{filename}: PDFs must have {MAX_PAGES} pages or fewer.")
+                total = len(pdf)
+                unread = []
+                for number, page in enumerate(pdf, 1):
+                    try:
+                        blocks = _page_blocks(page)
+                        if _needs_ocr(page, blocks) and shutil.which("tesseract"):
+                            pix = page.get_pixmap(dpi=OCR_DPI if max(page.rect.width, page.rect.height) < 1000 else 150,
+                                                  colorspace=fitz.csGRAY, alpha=False)
+                            scanned = ocr_blocks(Image.open(io.BytesIO(pix.tobytes("png"))))
+                            if sum(len(b["text"]) for b in scanned) > sum(len(b["text"]) for b in blocks):
+                                blocks = scanned
+                    except Exception:
+                        log.warning("%s: page %d failed", filename, number, exc_info=True)
+                        blocks = []
+                    page_chunks = chunk_blocks(blocks, number)
+                    if not page_chunks:
+                        unread.append(number)
+                    chunks.extend(page_chunks)
+                if unread and chunks:
+                    shown = ", ".join(map(str, unread[:10])) + ("…" if len(unread) > 10 else "")
+                    warnings.append(f"{filename}: no text could be read on page {shown}.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(400, f"{filename}: could not read this PDF.") from exc
+    else:
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                if image.format not in {"PNG", "JPEG", "WEBP"}:
+                    raise HTTPException(400, f"{filename}: use a PDF, PNG, JPG, or WEBP file.")
+                chunks = chunk_blocks(ocr_blocks(image), 1)
+                total = 1
+        except HTTPException:
+            raise
+        except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise HTTPException(400, f"{filename}: could not read this image.") from exc
+    if not chunks:
+        extra = " Make sure Tesseract is installed for scanned pages and images." if not shutil.which("tesseract") else " Try a clearer image or a PDF with selectable text."
+        raise HTTPException(400, f"{filename}: no readable text found." + extra)
+    return chunks, total
