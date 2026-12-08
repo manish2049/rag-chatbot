@@ -11,6 +11,14 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
 
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
+COPY --chown=10001:10001 vector_store.py .
+ENV HF_HOME=/opt/notewise-models \
+    HF_HUB_DISABLE_XET=1 \
+    TOKENIZERS_PARALLELISM=false \
+    OPENBLAS_NUM_THREADS=1
+RUN python -c "from vector_store import download_model; download_model()" \
+    && chmod -R a+rX /opt/notewise-models
+ENV HF_HUB_OFFLINE=1
 COPY --chown=10001:10001 app.py .
 COPY --chown=10001:10001 public/ public/
 

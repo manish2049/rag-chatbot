@@ -4,3 +4,4 @@
 !app.py
 !public/
 !public/**
+!vector_store.py

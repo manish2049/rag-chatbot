@@ -2,39 +2,45 @@
 from __future__ import annotations
 
 import io
-import math
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-import uuid
-from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 import fitz
 import httpx
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="Study RAG")
+from vector_store import DocumentLimitReached, DocumentUnavailable, NoSearchableText, PassageIndex
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    index = PassageIndex(MAX_DOCS)
+    app.state.index = index
+    try:
+        yield
+    finally:
+        index.close()
+
+
+app = FastAPI(title="Study RAG", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 ROOT = Path(__file__).parent
 MAX_FILE = 20 * 1024 * 1024
 MAX_PAGES = 80
 MAX_DOCS = 30
 Image.MAX_IMAGE_PIXELS = 30_000_000
-DOCUMENTS: dict[str, dict] = {}
-STOP = set('the a an and or of to in on for is are was were be been being with by as at from that this these those it its into can may will would should could what how why which when where explain question questions generate make give me important based about'.split())
-
-
-def tokens(text: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 and w not in STOP]
 
 
 def ocr(image: Image.Image) -> str:
@@ -112,15 +118,13 @@ def extract(data: bytes, filename: str) -> tuple[list[dict], int]:
 
 @app.get('/api/status')
 def status():
-    return {"configured": bool(os.getenv("OPENAI_API_KEY")), "ocr_available": bool(shutil.which("tesseract"))}
+    return {"configured": bool(os.getenv("OPENAI_API_KEY")), "ocr_available": bool(shutil.which("tesseract")), "retrieval": "sqlite-vec"}
 
 
 @app.post('/api/upload')
-async def upload(files: list[UploadFile] = File(...)):
+async def upload(request: Request, files: list[UploadFile] = File(...)):
     if not files or len(files) > 10:
         raise HTTPException(400, "Upload between 1 and 10 files at a time.")
-    if len(DOCUMENTS) + len(files) > MAX_DOCS:
-        raise HTTPException(400, "The document limit has been reached. Restart the server to clear documents.")
     prepared = []
     for file in files:
         data = await file.read(MAX_FILE + 1)
@@ -129,12 +133,13 @@ async def upload(files: list[UploadFile] = File(...)):
         name = Path(file.filename or 'Untitled').name
         chunks, page_count = extract(data, name)
         prepared.append((name, chunks, page_count))
-    result = []
-    for name, chunks, page_count in prepared:
-        identifier = uuid.uuid4().hex
-        DOCUMENTS[identifier] = {"name": name, "chunks": chunks, "pages": page_count}
-        result.append({"id": identifier, "name": name, "pages": page_count, "characters": sum(len(c['text']) for c in chunks)})
-    return {"documents": result}
+    try:
+        documents = await run_in_threadpool(request.app.state.index.add_documents, prepared)
+    except NoSearchableText as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except DocumentLimitReached:
+        raise HTTPException(400, "The document limit has been reached. Restart the server to clear documents.")
+    return {"documents": documents}
 
 
 class Message(BaseModel):
@@ -146,22 +151,6 @@ class ChatRequest(BaseModel):
     mode: Literal['chat', 'mcq', 'theory', 'numerical', 'topics'] = 'chat'
     document_ids: list[str] = Field(default_factory=list, max_length=30)
     history: list[Message] = Field(default_factory=list, max_length=30)
-
-
-def retrieve(documents: list[dict], query: str, limit: int = 8) -> list[dict]:
-    passages = [{**chunk, 'name': doc['name']} for doc in documents for chunk in doc['chunks']]
-    query_terms = set(tokens(query))
-    if not query_terms:
-        # Spread generic requests across the material rather than taking only the first page.
-        if len(passages) <= limit:
-            return passages
-        return [passages[round(i * (len(passages) - 1) / (limit - 1))] for i in range(limit)]
-    counts = [Counter(tokens(p['text'])) for p in passages]
-    df = Counter(term for count in counts for term in count if term in query_terms)
-    def score(count):
-        return sum((1 + math.log(count[t])) * math.log(1 + len(passages) / (1 + df[t])) for t in query_terms if count[t])
-    ranked = sorted(range(len(passages)), key=lambda i: score(counts[i]), reverse=True)
-    return [passages[i] for i in ranked[:limit]]
 
 
 INSTRUCTIONS = {
@@ -185,15 +174,18 @@ def local_answer(mode: str, passages: list[dict]) -> str:
 
 
 @app.post('/api/chat')
-async def chat(request: ChatRequest):
+async def chat(request: ChatRequest, http_request: Request):
     if not request.document_ids:
         raise HTTPException(400, 'Upload and select at least one document first.')
-    missing = [identifier for identifier in request.document_ids if identifier not in DOCUMENTS]
-    if missing:
-        raise HTTPException(400, 'Some documents are no longer available. Please upload them again.')
     if request.mode == 'chat' and not request.message.strip():
         raise HTTPException(400, 'Enter a question to continue.')
-    passages = retrieve([DOCUMENTS[i] for i in request.document_ids], request.message)
+    query = request.message.strip() or INSTRUCTIONS[request.mode]
+    try:
+        passages = await run_in_threadpool(http_request.app.state.index.search, request.document_ids, query)
+    except NoSearchableText as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except DocumentUnavailable:
+        raise HTTPException(400, 'Some documents are no longer available. Please upload them again.')
     sources = [{'name': p['name'], 'page': p['page'], 'excerpt': re.sub(r'\s+', ' ', p['text'])[:240]} for p in passages]
     key = os.getenv('OPENAI_API_KEY')
     if not key:
