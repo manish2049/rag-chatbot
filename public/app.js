@@ -15,39 +15,86 @@ function setBusy(value) {
   sendButton.disabled = value;
   document.querySelectorAll('.mode-card').forEach(button => button.disabled = value);
 }
-function addMessage(role, text, sources = []) {
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+const sourceLabel = s => `${s.name}${s.page ? `, page ${s.page}` : ''}`;
+function sourcePanel(sources) {
+  // Show what the answer cites; if it cites nothing, show everything that was retrieved.
+  const cited = sources.filter(s => s.cited);
+  const shown = cited.length ? cited : sources;
+  const panel = element('div', 'sources');
+  panel.appendChild(element('div', '', (cited.length ? 'SOURCES  ·  ' : 'PASSAGES SEARCHED  ·  ') + [...new Set(shown.map(sourceLabel))].join('  ·  ')));
+  const details = element('details');
+  details.appendChild(element('summary', '', 'View supporting passages'));
+  shown.forEach(s => {
+    const item = element('div', 'source-item');
+    item.dataset.source = s.id || '';
+    item.appendChild(element('strong', '', `${s.id ? `[${s.id.slice(1)}] ` : ''}${sourceLabel(s)}`));
+    item.appendChild(element('blockquote', '', s.excerpt || ''));
+    if (s.passage) {
+      const full = element('details', 'full-passage');
+      full.append(element('summary', '', 'Full passage'), element('pre', '', s.passage));
+      item.appendChild(full);
+    }
+    details.appendChild(item);
+  });
+  panel.appendChild(details);
+  return panel;
+}
+function showSource(body, id) {
+  const item = body.querySelector(`.source-item[data-source="${id}"]`);
+  if (!item) return;
+  item.closest('details').open = true;
+  body.querySelectorAll('.source-item').forEach(other => other.classList.toggle('highlight', other === item));
+  item.scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+function addMessage(role, text, sources = [], extras = {}) {
   const welcome = messages.querySelector('.welcome-message');
   if (welcome) welcome.remove();
-  const row = document.createElement('div');
-  row.className = `message ${role}`;
-  if (role === 'assistant') {
-    const avatar = document.createElement('div');
-    avatar.className = 'message-avatar';
-    avatar.textContent = '✳';
-    row.appendChild(avatar);
-  }
-  const body = document.createElement('div');
-  body.className = 'message-body';
-  if (role === 'assistant') {
-    // Escape source content before adding the small subset of Markdown used in answers.
-    const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    body.innerHTML = escaped.replace(/^#{1,3} (.+)$/gm, '<strong>$1</strong>').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  const row = element('div', `message ${role}`);
+  if (role === 'assistant') row.appendChild(element('div', 'message-avatar', '✳'));
+  const body = element('div', 'message-body');
+  if (role === 'assistant' && window.katex && window.markdownit) {
+    const answer = element('div', 'md');
+    // render() escapes raw HTML; only its own Markdown and KaTeX markup reaches the page.
+    answer.innerHTML = NotewiseRender.render(text, window, sources.map(s => s.id));
+    body.appendChild(answer);
   } else {
     body.textContent = text;
   }
-  if (sources.length) {
-    const source = document.createElement('div');
-    source.className = 'sources';
-    source.textContent = 'SOURCES  ·  ' + sources.map(s => `${s.name}${s.page ? `, page ${s.page}` : ''}`).filter((s, i, a) => a.indexOf(s) === i).join('  ·  ');
-    body.appendChild(source);
+  if (extras.calculations?.length) {
+    const box = element('div', 'calculations');
+    box.appendChild(element('strong', '', 'CALCULATED WITH PYTHON'));
+    extras.calculations.forEach(c => box.appendChild(element('code', '', `${c.expression} ${c.approximate ? '≈' : '='} ${c.result}`)));
+    body.appendChild(box);
   }
+  if (extras.unverified?.length) {
+    body.appendChild(element('div', 'number-warning', `Please check: ${extras.unverified.join(', ')} did not match a retrieved passage or a Python calculation.`));
+  }
+  if (sources.length) body.appendChild(sourcePanel(sources));
+  body.addEventListener('click', event => {
+    const cite = event.target.closest('.cite');
+    if (cite) showSource(body, cite.dataset.source);
+  });
   row.appendChild(body);
   messages.appendChild(row);
   messages.scrollTop = messages.scrollHeight;
   return row;
 }
+async function readJson(response, fallback) {
+  // Proxies can answer with HTML, and validation errors carry a list instead of a message.
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : fallback);
+  return data;
+}
+const emptyLibrary = documentList.innerHTML;
 function renderDocuments() {
   documentList.replaceChildren();
+  if (!documents.length) documentList.innerHTML = emptyLibrary;
   documents.forEach(doc => {
     const item = document.createElement('div');
     item.className = 'document';
@@ -67,11 +114,11 @@ async function upload(files) {
   feedback.textContent = 'Reading your materials…';
   try {
     const response = await fetch('/api/upload', {method:'POST', body:formData});
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || 'Could not upload these files.');
-    documents.push(...data.documents);
+    const data = await readJson(response, 'Could not upload these files.');
+    documents.push(...data.documents.filter(added => !documents.some(doc => doc.id === added.id)));
     renderDocuments();
     feedback.textContent = `${data.documents.length} ${data.documents.length === 1 ? 'file' : 'files'} ready. Choose a practice type below or ask a question.`;
+    if (data.warnings?.length) feedback.textContent += ` Note: ${data.warnings.join(' ')}`;
   } catch (error) {
     feedback.textContent = error.message || 'Something went wrong while uploading. Please try again.';
   }
@@ -96,15 +143,17 @@ async function ask(message, mode = 'chat') {
   document.querySelector('#chat').scrollIntoView({behavior:'smooth', block:'nearest'});
   try {
     const response = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message, mode, document_ids:documents.map(doc => doc.id), history})});
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || 'Could not generate an answer.');
+    const data = await readJson(response, 'Could not generate an answer.');
     loading.remove();
-    addMessage('assistant', data.answer, data.sources || []);
+    addMessage('assistant', data.answer, data.sources || [], {calculations: data.calculations, unverified: data.unverified_numbers});
     history.push({role:'user', content:message}, {role:'assistant', content:data.answer});
     history = history.slice(-12);
   } catch (error) {
     loading.remove();
     addMessage('assistant', error.message || 'Something went wrong. Please try again.');
+    if (error.message?.startsWith('Some documents are no longer available')) {
+      documents = []; history = []; renderDocuments();  // the server restarted, so these ids are gone
+    }
   } finally { setBusy(false); }
 }
 form.addEventListener('submit', event => {event.preventDefault(); ask(input.value);});

@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-import fitz
+import pymupdf as fitz
 import httpx
 
 from app import app
@@ -42,7 +42,9 @@ class VectorRetrievalTest(unittest.IsolatedAsyncioTestCase):
 
                 combined = await client.post("/api/chat", json={"message": question, "document_ids": [notes, other]})
                 results = combined.raise_for_status().json()["sources"]
-                self.assertEqual(len(results), 8)
+                # The twelve identical pages count once, leaving room for distinct passages.
+                self.assertEqual(len(results), 5)
+                self.assertEqual(sum(s["name"] == "unselected.pdf" for s in results), 1)
                 self.assertEqual(results[0]["name"], "unselected.pdf")
                 stale = await client.post("/api/chat", json={"message": question, "document_ids": [notes, "missing"]})
                 self.assertEqual(stale.status_code, 400)
