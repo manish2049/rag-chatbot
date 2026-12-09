@@ -1,7 +1,6 @@
 """Study assistant API: extract study material, retrieve relevant passages, and generate practice."""
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import re
@@ -12,16 +11,20 @@ from threading import Lock
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from ingest import extract
+import library
+import study
+from accounts import COOKIE, current_user
+from db import Database
 from llm import ModelError, complete
-from vector_store import DocumentLimitReached, DocumentUnavailable, NoSearchableText, PassageIndex
+from questions import DIFFICULTY
+from vector_store import DocumentUnavailable, NoSearchableText, PassageIndex
 from verify import citing_sentences, clean_citations, excerpt, unverified_numbers
 
 log = logging.getLogger("notewise")
@@ -29,67 +32,37 @@ log = logging.getLogger("notewise")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    index = PassageIndex(MAX_DOCS)
+    app.state.db = Database()
+    # A document interrupted mid-processing by a restart is marked failed, never left half done.
+    app.state.db.query("UPDATE documents SET status = 'failed', error = 'Processing was interrupted. Upload it again.' "
+                       "WHERE status = 'processing'")
+    index = PassageIndex(1_000_000)  # Document limits are enforced per user in library.py.
     app.state.index = index
     # PyMuPDF is not thread safe, so documents are read one at a time, off the event loop.
     app.state.extract_lock = Lock()
     try:
-        async with httpx.AsyncClient(timeout=90) as client:
+        async with httpx.AsyncClient(timeout=120) as client:
             app.state.client = client
             yield
     finally:
         index.close()
+        app.state.db.close()
 
 
 app = FastAPI(title="Study RAG", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.include_router(library.router)
+app.include_router(study.router)
 ROOT = Path(__file__).parent
-MAX_FILE = 20 * 1024 * 1024
-MAX_DOCS = 30
-
-
-def prepare(index: PassageIndex, lock: Lock, name: str, data: bytes, warnings: list[str]):
-    """Return an already indexed document, or the extracted chunks of a new one."""
-    digest = hashlib.sha256(data).hexdigest()
-    existing = index.find_document(name, digest)
-    if existing:
-        return existing, None
-    with lock:
-        chunks, page_count = extract(data, name, warnings)
-    return None, (name, chunks, page_count, digest)
 
 
 @app.get('/api/status')
-def status():
-    return {"configured": bool(os.getenv("OPENAI_API_KEY")), "ocr_available": bool(shutil.which("tesseract")), "retrieval": "hybrid: fts5-bm25 + sqlite-vec"}
-
-
-@app.post('/api/upload')
-async def upload(request: Request, files: list[UploadFile] = File(...)):
-    if not files or len(files) > 10:
-        raise HTTPException(400, "Upload between 1 and 10 files at a time.")
-    index, lock = request.app.state.index, request.app.state.extract_lock
-    results, prepared, warnings = [], [], []
-    for file in files:
-        data = await file.read(MAX_FILE + 1)
-        if len(data) > MAX_FILE:
-            raise HTTPException(400, f"{file.filename}: file exceeds the 20 MB limit.")
-        if not data:
-            raise HTTPException(400, f"{file.filename}: this file is empty.")
-        name = Path(file.filename or 'Untitled').name
-        existing, new = await run_in_threadpool(prepare, index, lock, name, data, warnings)
-        if existing:
-            results.append(existing)
-        else:
-            prepared.append(new)
-    try:
-        results += await run_in_threadpool(index.add_documents, prepared)
-    except NoSearchableText as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except DocumentLimitReached:
-        raise HTTPException(400, "The document limit has been reached. Restart the server to clear documents.")
-    documents = list({d["id"]: d for d in results}.values())
-    return {"documents": documents, "warnings": warnings}
+def status(request: Request):
+    db = request.app.state.db
+    # A hosted container's own disk is wiped on restart, so only a database counts as permanent there.
+    return {"configured": bool(os.getenv("OPENAI_API_KEY")), "ocr_available": bool(shutil.which("tesseract")),
+            "retrieval": "hybrid: fts5-bm25 + sqlite-vec", "storage": "postgres" if db.postgres else "local file",
+            "persistent": db.postgres or not os.getenv("RENDER")}
 
 
 class Message(BaseModel):
@@ -102,13 +75,17 @@ class ChatRequest(BaseModel):
     mode: Literal['chat', 'mcq', 'theory', 'numerical', 'topics'] = 'chat'
     document_ids: list[str] = Field(default_factory=list, max_length=30)
     history: list[Message] = Field(default_factory=list, max_length=30)
+    # Chosen by the student for theory and numerical practice.
+    count: int = Field(default=5, ge=1, le=20)
+    difficulty: Literal['easy', 'medium', 'hard'] = 'medium'
+    topic: str = Field(default='', max_length=500)
 
 
 INSTRUCTIONS = {
     'chat': 'Answer the student’s question clearly and concisely.',
     'mcq': 'Create 5 exam-style multiple-choice questions with four options each. Include an answer key and brief explanations after all questions.',
-    'theory': 'Create 5 exam-style theory questions, mixing short and long answers. Give concise model answer points after the questions.',
-    'numerical': 'Create numerical practice questions only when the material provides enough quantitative concepts and values. Include worked solutions and units, and check every result with the calculate tool. If the material is not sufficient, say so and explain what is needed; never invent unsupported formulas or values.',
+    'theory': 'Create {count} exam-style theory questions, mixing short and long answers. Give concise model answer points after the questions.',
+    'numerical': 'Create {count} numerical practice questions only when the material provides enough quantitative concepts and values. Include worked solutions and units, and check every result with the calculate tool. If the material is not sufficient, say so and explain what is needed; never invent unsupported formulas or values.',
     'topics': 'Identify the most important topics in the material, with a short explanation and a suggested revision priority. Do not claim to know the actual exam syllabus or frequency.',
 }
 
@@ -177,7 +154,7 @@ def source_list(passages: list[dict], answer: str, cited: list[str], question: s
 
 
 @app.post('/api/chat')
-async def chat(request: ChatRequest, http_request: Request):
+async def chat(request: ChatRequest, http_request: Request, user: dict = Depends(current_user)):
     if not request.document_ids:
         raise HTTPException(400, 'Upload and select at least one document first.')
     question = request.message.strip()
@@ -187,8 +164,11 @@ async def chat(request: ChatRequest, http_request: Request):
     previous = next((m.content for m in reversed(request.history) if m.role == 'user'), '')
     follow_up = previous if len(question.split()) <= 6 or FOLLOW_UP.search(question) else ''
     try:
+        await run_in_threadpool(library.ensure_indexed, http_request.app, user, request.document_ids)
         if request.mode == 'chat':
             passages = await run_in_threadpool(index.search, request.document_ids, question, 8, follow_up[:600])
+        elif request.topic.strip():
+            passages = await run_in_threadpool(index.search, request.document_ids, request.topic.strip(), 12)
         else:
             passages = await run_in_threadpool(index.overview, request.document_ids, 12, request.mode == 'numerical')
     except NoSearchableText as exc:
@@ -202,11 +182,15 @@ async def chat(request: ChatRequest, http_request: Request):
         _, cited = clean_citations(answer, len(passages))
         return {'answer': answer, 'sources': source_list(passages, answer, cited, question),
                 'calculations': [], 'unverified_numbers': []}
-    system = f'{RULES}\n\nTASK\n{INSTRUCTIONS[request.mode]}\n\nSTUDY MATERIAL:\n{format_passages(passages)}'
+    task = INSTRUCTIONS[request.mode].replace('{count}', str(request.count))
+    if request.mode in ('theory', 'numerical'):
+        task += (f' Difficulty: {DIFFICULTY[request.difficulty]} Number the questions. If the material cannot support '
+                 f'{request.count} questions, write as many as it can and say why.')
+    system = f'{RULES}\n\nTASK\n{task}\n\nSTUDY MATERIAL:\n{format_passages(passages)}'
     messages = [{'role': 'system', 'content': system}]
     # Old citation ids refer to old passage lists, so remove them from history.
     messages.extend({'role': m.role, 'content': re.sub(r'\[S\d+\]', '', m.content)[:6000]} for m in request.history[-8:])
-    user = question or INSTRUCTIONS[request.mode]
+    user = question or task
     messages.append({'role': 'user', 'content': user})
     numeric = request.mode == 'numerical' or (request.mode == 'chat' and bool(NUMERIC_QUESTION.search(question)))
     try:
@@ -229,5 +213,8 @@ if (ROOT / 'public').exists():
     app.mount('/static', StaticFiles(directory=ROOT / 'public'), name='static')
 
 @app.get('/')
-def index():
-    return FileResponse(ROOT / 'public' / 'index.html')
+def index(request: Request):
+    page = FileResponse(ROOT / 'public' / 'index.html')
+    if not request.cookies.get(COOKIE):  # Issue the private key before the page starts calling the API.
+        current_user(request, page)
+    return page
