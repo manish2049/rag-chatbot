@@ -46,7 +46,6 @@ const FEATURES = [
   ['documents', 'My Documents', 'Upload PDFs and photos of your notes. They stay until you delete them.'],
   ['exam', 'Create Exam Paper', 'A 30 or 50 mark paper from your own material, with answer key and solutions.'],
   ['results', 'My Results', 'Every attempt, with marks, feedback and how you are trending.'],
-  ['ask', 'Ask Notewise', 'Ask a question and get an answer from your notes, with the page it came from.'],
   ['settings', 'Settings', 'Your name, default difficulty, and your private access key.'],
 ];
 const featureCards = counts => h('div', {class: 'features'}, FEATURES.map(([key, title, text]) =>

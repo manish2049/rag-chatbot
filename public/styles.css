@@ -475,15 +475,30 @@ footer span{color:var(--clay-edge);font-size:14px}
 .reveal-title{margin:0;padding:0 16px;text-align:center;font-family:var(--serif);display:flex;flex-direction:column;
   align-items:center;gap:clamp(8px,2vh,22px);font-variation-settings:'SOFT' 0,'WONK' 0}
 .reveal-the{font-size:clamp(20px,3.4vw,42px);font-weight:400;font-style:italic;letter-spacing:.14em;
-  padding-left:.14em;color:#cfc7c5;opacity:0}
-.reveal-name{font-size:clamp(38px,9vw,126px);font-weight:900;line-height:1.05;letter-spacing:.01em;color:#f3ecea}
+  padding-left:.14em;color:#8e322b;opacity:0}
+.reveal-name{position:relative;font-size:clamp(46px,12vw,126px);font-weight:900;line-height:1.05;letter-spacing:.01em;
+  color:#9a0f0f}
 .reveal-word{display:inline-block;white-space:nowrap}
-.reveal-word span{display:inline-block;opacity:0}
+/* The gradient sits on each letter, so the per-letter reveal still fades cleanly. */
+.reveal-word span{display:inline-block;opacity:0;color:transparent;
+  background-image:linear-gradient(180deg,#e0291c 0%,#a81010 44%,#5c0202 100%);
+  -webkit-background-clip:text;background-clip:text}
+/* Cuts across the letters. The gash is nearly black, so it vanishes against the
+   background and shows only where it crosses a letter. The blade's flash is brief. */
+.scar{position:absolute;height:.07em;pointer-events:none;transform:scaleX(0);opacity:0;
+  background:linear-gradient(90deg,transparent 0%,#0b0101 12%,#0b0101 88%,transparent 100%);
+  box-shadow:0 0 4px 1px rgba(3,0,0,.95)}
+.scar::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,110,85,.9),transparent);
+  opacity:0}
+.reveal[open] .scar{animation:slash .34s cubic-bezier(.2,.85,.2,1) var(--at) forwards}
+.reveal[open] .scar::after{animation:bleed .5s ease var(--at) forwards}
+@keyframes slash{0%{opacity:0;transform:scaleX(0)}12%{opacity:1}100%{opacity:1;transform:scaleX(1)}}
+@keyframes bleed{0%{opacity:0}18%{opacity:.85}100%{opacity:0}}
 .reveal[open] .reveal-the{animation:emerge 1.6s ease 1.5s forwards}
 .reveal[open] .reveal-word span{animation:emerge 1.4s ease calc(2.5s + var(--i)*.11s) forwards}
 .reveal[open] .reveal-name{animation:glow 3s ease 3.6s forwards}
 @keyframes emerge{from{opacity:0;filter:blur(8px)}to{opacity:1;filter:blur(0)}}
-@keyframes glow{to{text-shadow:0 0 18px rgba(138,11,11,.8),0 0 56px rgba(106,0,0,.6);color:#fbf4f2}}
+@keyframes glow{to{text-shadow:0 0 16px rgba(176,16,12,.55),0 0 54px rgba(120,0,0,.5),0 2px 1px rgba(20,0,0,.9)}}
 
 /* ---------- responsive ---------- */
 @media(max-width:1000px){
@@ -542,6 +557,8 @@ footer span{color:var(--clay-edge);font-size:14px}
   .reveal[open]{animation:none}
   .reveal[open] .reveal-the,.reveal[open] .reveal-word span{animation:appear .01s linear 1.5s forwards}
   .reveal[open] .reveal-name{animation:glow .01s linear 1.5s forwards}
+  .reveal[open] .scar{animation:appear .01s linear 1.6s forwards;transform:scaleX(1)}
+  .reveal[open] .scar::after{animation:none}
   @keyframes appear{to{opacity:1}}
 }
 @media print{
