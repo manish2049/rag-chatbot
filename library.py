@@ -96,6 +96,9 @@ def _process(app, user: dict, name: str, data: bytes, warnings: list[str]) -> di
         if not rows:
             raise HTTPException(400, f"{name}: no text could be indexed. Try a clearer document with English text.")
         with db.tx() as run:
+            # The user may delete a document while it is still processing; drop the work quietly.
+            if not run("SELECT 1 FROM documents WHERE id = ?", (document_id,)):
+                raise HTTPException(400, f"{name}: deleted before processing finished.")
             run.many("INSERT INTO chunks VALUES (?, ?, ?, ?, ?)",
                      [(document_id, position, *row) for position, row in enumerate(rows)])
             run("UPDATE documents SET status = 'ready', pages = ?, characters = ? WHERE id = ?",

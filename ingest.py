@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -21,7 +22,8 @@ if hasattr(fitz, "no_recommend_layout"):
 MAX_PAGES = 80
 CHUNK_SIZE = 1400
 OVERLAP = 180
-OCR_DPI = 300
+# 200 DPI reads printed notes well and OCRs about twice as fast as 300 on a small CPU.
+OCR_DPI = int(os.getenv("NOTEWISE_OCR_DPI", "200"))
 Image.MAX_IMAGE_PIXELS = 30_000_000
 
 # Only repair characters that never carry meaning. NFKC would turn "x²" into "x2".
