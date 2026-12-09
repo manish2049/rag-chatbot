@@ -23,7 +23,8 @@ class FallbackTest(unittest.IsolatedAsyncioTestCase):
         self.env = patch.dict(os.environ, {"OPENAI_API_KEY": "k", "OPENAI_MODEL": "gemini-main",
                                            "OPENAI_BASE_URL": "https://g.invalid/v1"})
         self.env.start()
-        os.environ.pop("NOTEWISE_FALLBACK_MODELS", None)
+        for name in ("NOTEWISE_FALLBACK_MODELS", "GROQ_API_KEY", "GROQ_MODELS"):
+            os.environ.pop(name, None)
         self.sleep = patch("llm.asyncio.sleep", new=AsyncMock())
         self.sleep.start()
 
@@ -72,6 +73,91 @@ class FallbackTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(llm.models("gemini-main"), ["gemini-main", "gemini-x"])
         self.assertEqual(llm.models("gpt-4o-mini"), ["gpt-4o-mini"])
 
+
+class GroqBackupTest(unittest.IsolatedAsyncioTestCase):
+    GEMINI = {"gemini-main", "gemini-3.5-flash", "gemini-2.5-flash"}
+
+    def setUp(self):
+        self.calls = []
+        self.env = patch.dict(os.environ, {"OPENAI_API_KEY": "gemini-key", "OPENAI_MODEL": "gemini-main",
+                                           "OPENAI_BASE_URL": "https://g.invalid/v1", "GROQ_API_KEY": "groq-key"})
+        self.env.start()
+        for name in ("NOTEWISE_FALLBACK_MODELS", "GROQ_MODELS"):
+            os.environ.pop(name, None)
+        self.sleep = patch("llm.asyncio.sleep", new=AsyncMock())
+        self.sleep.start()
+
+    def tearDown(self):
+        self.sleep.stop()
+        self.env.stop()
+
+    def client(self, respond):
+        def handler(request):
+            body = json.loads(request.content)
+            self.calls.append((request.url.host, request.headers["authorization"], body))
+            return respond(body)
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    async def test_groq_answers_when_every_gemini_model_is_busy(self):
+        respond = lambda b: httpx.Response(503, json=BUSY) if b["model"] in self.GEMINI else httpx.Response(
+            200, json=answer(f"from {b['model']}"))
+        async with self.client(respond) as client:
+            result = await llm.complete(client, [{"role": "user", "content": "hi"}], False)
+        self.assertEqual(result["answer"], "from openai/gpt-oss-120b")
+        host, auth, _ = self.calls[-1]
+        self.assertEqual((host, auth), ("api.groq.com", "Bearer groq-key"))
+        self.assertTrue(all(a == "Bearer gemini-key" for h, a, _ in self.calls if h == "g.invalid"))
+
+    async def test_gemini_is_always_asked_first(self):
+        async with self.client(lambda b: httpx.Response(200, json=answer('{"ok": true}'))) as client:
+            await llm.complete(client, [{"role": "user", "content": "hi"}], False)
+            await llm.complete_json(client, [{"role": "user", "content": "q"}])
+        self.assertEqual([c[2]["model"] for c in self.calls], ["gemini-main", "gemini-main"])
+
+    async def test_groq_gets_plain_messages_mid_calculation(self):
+        rounds = []
+
+        def respond(body):
+            if body["model"] == "gemini-main" and not rounds:
+                rounds.append(1)
+                call = {"id": "c1", "type": "function", "function": {"name": "calculate", "arguments": '{"expression": "2+3"}'},
+                        "extra_content": {"google": {"thought_signature": "sig"}}}
+                return httpx.Response(200, json={"choices": [{"message": {
+                    "role": "assistant", "content": None, "tool_calls": [call],
+                    "extra_content": {"google": {"thought_signature": "sig"}}}, "finish_reason": "tool_calls"}]})
+            if body["model"] in self.GEMINI:
+                return httpx.Response(503, json=BUSY)
+            return httpx.Response(200, json=answer("The total is 5."))
+
+        async with self.client(respond) as client:
+            result = await llm.complete(client, [{"role": "user", "content": "2+3?"}], True)
+        self.assertEqual(result["answer"], "The total is 5.")
+        self.assertEqual(result["calculations"][0]["result"], "5")
+        sent = self.calls[-1][2]["messages"]
+        self.assertNotIn("extra_content", json.dumps(sent))
+        self.assertEqual(sent[1]["tool_calls"][0]["function"]["name"], "calculate")
+        self.assertEqual(sent[2]["role"], "tool")
+
+    async def test_structured_requests_reach_groq(self):
+        respond = lambda b: httpx.Response(503, json=BUSY) if b["model"] in self.GEMINI else httpx.Response(
+            200, json=answer('{"questions": [1]}'))
+        async with self.client(respond) as client:
+            self.assertEqual(await llm.complete_json(client, [{"role": "user", "content": "q"}]), {"questions": [1]})
+        self.assertEqual(self.calls[-1][2]["response_format"], {"type": "json_object"})
+
+    async def test_a_broken_groq_key_does_not_hide_that_gemini_is_busy(self):
+        respond = lambda b: httpx.Response(503, json=BUSY) if b["model"] in self.GEMINI else httpx.Response(401)
+        async with self.client(respond) as client:
+            with self.assertRaises(llm.ModelError) as caught:
+                await llm.complete(client, [{"role": "user", "content": "hi"}], False)
+        self.assertIn("busy", str(caught.exception))
+
+    async def test_when_everything_is_busy_the_message_says_so(self):
+        async with self.client(lambda b: httpx.Response(503, json=BUSY)) as client:
+            with self.assertRaises(llm.ModelError) as caught:
+                await llm.complete(client, [{"role": "user", "content": "hi"}], False)
+        self.assertIn("busy", str(caught.exception))
+        self.assertEqual([c[2]["model"] for c in self.calls][-1], "openai/gpt-oss-20b")
 
 class OcrFallbackTest(unittest.TestCase):
     def test_scanned_pages_use_a_backup_model_while_the_main_one_is_busy(self):
