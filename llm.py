@@ -48,6 +48,8 @@ def _failure(response: httpx.Response) -> ModelError:
         return ModelError("The configured language model was not found. Check the model name and base URL.")
     if code == 429:
         return ModelError("The AI quota is used up or the service is busy. Please wait a minute and try again.", 429)
+    if code in (500, 502, 503, 504):
+        return ModelError("The AI service is very busy right now. Please try again in a minute.", 503)
     return ModelError("The language model could not respond. Please try again.")
 
 
@@ -71,6 +73,30 @@ async def _post(client: httpx.AsyncClient, url: str, key: str, payload: dict) ->
         await asyncio.sleep(delay)
 
 
+# Google sometimes overloads one model ("high demand"); another model usually still answers.
+FALLBACK_STATUSES = {404, 429, 500, 502, 503, 504}
+
+
+def models(primary: str) -> list[str]:
+    """The configured model, then backups to use while it is overloaded or unavailable."""
+    default = "gemini-3.5-flash,gemini-2.5-flash" if "gemini" in primary else ""
+    backups = [m.strip() for m in os.getenv("NOTEWISE_FALLBACK_MODELS", default).split(",") if m.strip()]
+    return list(dict.fromkeys([primary, *backups]))
+
+
+async def _send(client: httpx.AsyncClient, url: str, key: str, payload: dict) -> httpx.Response:
+    """Post to the current model, moving on to the next one while a model is overloaded.
+    payload["model"] is left on the model that answered, so a conversation stays on one model."""
+    choices = models(payload["model"])
+    for number, model in enumerate(choices):
+        payload["model"] = model
+        response = await _post(client, url, key, payload)
+        if response.status_code not in FALLBACK_STATUSES or number == len(choices) - 1:
+            return response
+        log.warning("model %s unavailable (%s), trying %s", model, response.status_code, choices[number + 1])
+    return response
+
+
 async def complete(client: httpx.AsyncClient, messages: list[dict], numeric: bool) -> dict:
     """Return {"answer", "calculations", "truncated"}. Arithmetic requested by the model runs in Python."""
     key = os.getenv("OPENAI_API_KEY")
@@ -86,12 +112,12 @@ async def complete(client: httpx.AsyncClient, messages: list[dict], numeric: boo
     calculations: list[dict] = []
     used = rounds = 0
     while True:
-        response = await _post(client, url, key, payload)
+        response = await _send(client, url, key, payload)
         if response.status_code == 400 and ("tools" in payload or "reasoning_effort" in payload) and not rounds:
             log.warning("retrying without optional parameters: %s", response.text[:500])
             payload.pop("tools", None)
             payload.pop("reasoning_effort", None)
-            response = await _post(client, url, key, payload)
+            response = await _send(client, url, key, payload)
         if response.is_error:
             raise _failure(response)
         try:
@@ -151,11 +177,11 @@ async def complete_json(client: httpx.AsyncClient, messages: list[dict]) -> dict
         payload["reasoning_effort"] = os.getenv("NOTEWISE_REASONING_EFFORT", "medium")
     else:
         payload["temperature"] = 0.4
-    response = await _post(client, url, key, payload)
+    response = await _send(client, url, key, payload)
     if response.status_code == 400:
         payload.pop("response_format")
         payload.pop("reasoning_effort", None)
-        response = await _post(client, url, key, payload)
+        response = await _send(client, url, key, payload)
     if response.is_error:
         raise _failure(response)
     try:

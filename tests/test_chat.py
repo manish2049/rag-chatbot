@@ -105,7 +105,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         self.script = [httpx.Response(503), reply("Recovered [S1].")]
         with patch("llm.asyncio.sleep", return_value=None):
             self.assertEqual((await self.ask("Define gross margin")).json()["answer"], "Recovered [S1].")
-        self.script = [httpx.Response(429)] * 3
+        self.script = [httpx.Response(429)] * 9  # three tries on the model and on each of its two backups
         with patch("llm.asyncio.sleep", return_value=None):
             limited = await self.ask("Define gross margin")
         self.assertEqual(limited.status_code, 429)
