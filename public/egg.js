@@ -17,6 +17,15 @@
     return group;
   });
   name.replaceChildren(...words.flatMap((word, i) => i ? [' ', word] : [word]));
+  // Three cuts across the title, landing one after another once the letters have settled.
+  const scars = [[34, 4, 38, -6, 3.75], [57, 39, 45, 5, 4.0], [41, 65, 29, -10, 4.25]];
+  for (const [top, left, width, angle, at] of scars) {
+    const scar = document.createElement('div');
+    scar.className = 'scar';
+    scar.style.cssText = `top:${top}%;left:${left}%;width:${width}%;--at:${at}s;` +
+      `transform-origin:left center;rotate:${angle}deg`;
+    name.appendChild(scar);
+  }
   let scroll = 0;
   document.querySelector('#slide').addEventListener('click', () => {
     scroll = window.scrollY;
