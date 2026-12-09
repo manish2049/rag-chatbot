@@ -1,4 +1,5 @@
-"""Gemini (or any OpenAI-compatible) chat completions with a Python calculator tool and retries."""
+"""Gemini (or any OpenAI-compatible) chat completions with a Python calculator tool, retries and backups:
+every Gemini model first, then Groq's free models when GROQ_API_KEY is set."""
 from __future__ import annotations
 
 import asyncio
@@ -74,7 +75,10 @@ async def _post(client: httpx.AsyncClient, url: str, key: str, payload: dict) ->
 
 
 # Google sometimes overloads one model ("high demand"); another model usually still answers.
-FALLBACK_STATUSES = {404, 429, 500, 502, 503, 504}
+FALLBACK_STATUSES = {404, 413, 429, 500, 502, 503, 504}
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+# Keys a standard chat message may carry; a backup provider can reject anything else (e.g. Gemini signatures).
+MESSAGE_KEYS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 
 
 def models(primary: str) -> list[str]:
@@ -84,25 +88,55 @@ def models(primary: str) -> list[str]:
     return list(dict.fromkeys([primary, *backups]))
 
 
-async def _send(client: httpx.AsyncClient, url: str, key: str, payload: dict) -> httpx.Response:
-    """Post to the current model, moving on to the next one while a model is overloaded.
-    payload["model"] is left on the model that answered, so a conversation stays on one model."""
-    choices = models(payload["model"])
-    for number, model in enumerate(choices):
-        payload["model"] = model
-        response = await _post(client, url, key, payload)
+def routes() -> list[tuple[str, str, str, str]]:
+    """(provider, url, key, model) in the order to try: every Gemini model, then Groq's free models."""
+    url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
+    found = [("main", url, os.getenv("OPENAI_API_KEY", ""), m)
+             for m in models(os.getenv("OPENAI_MODEL", "gpt-4o-mini"))]
+    if groq := os.getenv("GROQ_API_KEY"):
+        names = os.getenv("GROQ_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b")
+        found += [("groq", GROQ_URL, groq, m.strip()) for m in names.split(",") if m.strip()]
+    return found
+
+
+def _plain(message: dict) -> dict:
+    """A message with only the standard fields, for a provider other than the one that wrote it."""
+    clean = {k: v for k, v in message.items() if k in MESSAGE_KEYS}
+    if clean.get("tool_calls"):
+        clean["tool_calls"] = [{"id": c.get("id"), "type": "function",
+                                "function": {"name": c["function"]["name"], "arguments": c["function"]["arguments"]}}
+                               for c in clean["tool_calls"]]
+    return clean
+
+
+async def _send(client: httpx.AsyncClient, payload: dict, state: dict) -> httpx.Response:
+    """Try the current route, moving on while a model is overloaded, rate limited or missing.
+    state["route"] remembers the route that answered, so the rest of a conversation stays on it."""
+    choices = routes()
+    first = None
+    for number in range(state.get("route", 0), len(choices)):
+        provider, url, key, model = choices[number]
+        body = dict(payload, model=model)
+        if provider != "main":
+            body["messages"] = [_plain(m) for m in payload["messages"]]
+        response = await _post(client, url, key, body)
+        if first is None:
+            first = response
         if response.status_code not in FALLBACK_STATUSES or number == len(choices) - 1:
+            state["route"] = number
+            if response.is_error and response.status_code in (401, 403, 404) and number and first.is_error:
+                return first  # a misconfigured backup should not hide why the main model failed
             return response
-        log.warning("model %s unavailable (%s), trying %s", model, response.status_code, choices[number + 1])
-    return response
+        log.warning("%s model %s unavailable (%s), trying %s", provider, model, response.status_code,
+                    choices[number + 1][3])
+    return first
 
 
 async def complete(client: httpx.AsyncClient, messages: list[dict], numeric: bool) -> dict:
     """Return {"answer", "calculations", "truncated"}. Arithmetic requested by the model runs in Python."""
-    key = os.getenv("OPENAI_API_KEY")
-    url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     payload = {"model": model, "messages": list(messages), "tools": [CALCULATOR]}
+    state: dict = {}
     if "gemini" in model:
         # Gemini 3.5+ ignores sampling settings; deeper thinking helps it plan calculations.
         if numeric:
@@ -112,12 +146,12 @@ async def complete(client: httpx.AsyncClient, messages: list[dict], numeric: boo
     calculations: list[dict] = []
     used = rounds = 0
     while True:
-        response = await _send(client, url, key, payload)
+        response = await _send(client, payload, state)
         if response.status_code == 400 and ("tools" in payload or "reasoning_effort" in payload) and not rounds:
             log.warning("retrying without optional parameters: %s", response.text[:500])
             payload.pop("tools", None)
             payload.pop("reasoning_effort", None)
-            response = await _send(client, url, key, payload)
+            response = await _send(client, payload, state)
         if response.is_error:
             raise _failure(response)
         try:
@@ -169,19 +203,18 @@ def _repair(value):
 
 async def complete_json(client: httpx.AsyncClient, messages: list[dict]) -> dict:
     """One structured request that must return a JSON object."""
-    key = os.getenv("OPENAI_API_KEY")
-    url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     payload = {"model": model, "messages": messages, "response_format": {"type": "json_object"}}
+    state: dict = {}
     if "gemini" in model:
         payload["reasoning_effort"] = os.getenv("NOTEWISE_REASONING_EFFORT", "medium")
     else:
         payload["temperature"] = 0.4
-    response = await _send(client, url, key, payload)
+    response = await _send(client, payload, state)
     if response.status_code == 400:
         payload.pop("response_format")
         payload.pop("reasoning_effort", None)
-        response = await _send(client, url, key, payload)
+        response = await _send(client, payload, state)
     if response.is_error:
         raise _failure(response)
     try:
