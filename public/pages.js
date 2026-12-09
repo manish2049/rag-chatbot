@@ -103,22 +103,25 @@ pages.dashboard = async () => {
 };
 
 // --- documents -------------------------------------------------------------
-function renderDocuments(processing = []) {
+let uploading = [];  // names of files still being sent to the server
+function renderDocuments() {
   const list = $('#documentList');
-  if (!state.documents.length && !processing.length) {
+  if (!state.documents.length && !uploading.length) {
     list.replaceChildren(empty('No notes yet', 'Drop a PDF or a photo of your notes above and Notewise will read them.'));
     return;
   }
   const fileName = (name, kind) => h('span', {class: 'file-name'}, icon(kind === 'pdf' ? 'pdf' : 'image', 'file-icon'), h('span', {}, name));
-  const rows = processing.map(name => h('tr', {class: 'working'},
+  const working = label => [h('span', {class: 'badge working-badge'}, label), h('span', {class: 'progress'})];
+  const rows = uploading.map(name => h('tr', {class: 'working'},
     h('td', {}, fileName(name, name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'image')),
     h('td', {}, '—'), h('td', {}, '—'), h('td', {}, 'Just now'),
-    h('td', {'data-label': 'Status'}, h('span', {class: 'badge working-badge'}, 'Reading…'), h('span', {class: 'progress'})),
+    h('td', {'data-label': 'Status'}, working('Uploading…')),
     h('td', {})));
-  rows.push(...state.documents.map(d => h('tr', {},
+  rows.push(...state.documents.map(d => h('tr', {class: d.status === 'processing' ? 'working' : null},
     h('td', {}, fileName(d.name, d.kind)), h('td', {'data-label': 'Type'}, d.kind.toUpperCase()),
     h('td', {'data-label': 'Size'}, fileSize(d.size)), h('td', {'data-label': 'Added'}, when(d.created_at)),
-    h('td', {'data-label': 'Status'}, h('span', {class: `badge ${d.status}`, title: d.error}, d.status === 'ready' ? 'Ready' : capital(d.status))),
+    h('td', {'data-label': 'Status'}, d.status === 'processing' ? working('Reading…')
+      : h('span', {class: `badge ${d.status}`, title: d.error}, d.status === 'ready' ? 'Ready' : capital(d.status))),
     h('td', {class: 'row-actions'},
       h('button', {type: 'button', class: 'button small ghost', title: `Preview ${d.name}`, onclick: () => preview(d)}, icon('eye'), 'Open'),
       h('button', {type: 'button', class: 'button small ghost', title: 'Size, pages and extracted text', onclick: () => documentDetails(d)}, 'Details'),
@@ -137,7 +140,7 @@ async function documentDetails(d) {
   modal(data.name, [
     h('p', {}, `${data.kind.toUpperCase()}, ${fileSize(data.size)}, ${plural(data.pages, 'page')}, `
       + `${data.characters.toLocaleString()} characters of readable text. Added ${when(data.created_at)}.`),
-    data.error ? h('p', {class: 'bad-text'}, data.error) : null,
+    data.error ? h('p', {class: data.status === 'failed' ? 'bad-text' : 'muted'}, data.error) : null,
     h('h4', {}, `Extracted text (${plural(data.passages.length, 'passage')})`),
     data.passages.map(p => h('details', {}, h('summary', {}, `Page ${p.page}: ${p.text.slice(0, 70)}…`), h('pre', {}, p.text)))], [], true);
 }
@@ -157,13 +160,17 @@ async function upload(files) {
   Array.from(files).forEach(file => data.append('files', file));
   $('#fileInput').value = '';
   const feedback = $('#uploadFeedback');
-  feedback.textContent = 'Reading your materials… scanned pages can take a while.';
-  renderDocuments(names);
+  feedback.textContent = 'Uploading…';
+  uploading = names;
+  renderDocuments();
   try {
     const result = await api('/api/upload', {method: 'POST', body: data});
-    feedback.textContent = result.warnings.join(' ');
-    toast(`${plural(result.documents.length, 'file')} ready.`);
+    const reading = result.documents.filter(d => d.status === 'processing').length;
+    feedback.textContent = [reading ? `Reading ${plural(reading, 'file')}. You can keep using Notewise while this happens.` : '',
+      ...result.warnings].filter(Boolean).join(' ');
+    if (!reading) toast(`${plural(result.documents.length, 'file')} ready.`);
   } catch (error) { feedback.textContent = error.message; }
+  uploading = [];
   await loadDocuments().catch(() => {});
   renderDocuments();
 }
