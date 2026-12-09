@@ -99,46 +99,7 @@ restart, so nothing is ever re-embedded unnecessarily.
 
 ---
 
-## Running it yourself
 
-```bash
-pip install -r requirements.txt
-OPENAI_API_KEY=your-gemini-key \
-OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai \
-OPENAI_MODEL=gemini-3.5-flash-lite \
-uvicorn app:app
-```
-
-Then open <http://127.0.0.1:8000>. Install [Tesseract](https://github.com/tesseract-ocr/tesseract)
-to read scanned pages and photographs.
-
-### Configuration
-
-| Variable | What it does |
-|---|---|
-| `OPENAI_API_KEY` | Your Gemini API key. Without it, uploads and search work but questions cannot be generated. |
-| `OPENAI_BASE_URL` | The API endpoint. The names are `OPENAI_*` because Gemini is called through its OpenAI-compatible interface. |
-| `OPENAI_MODEL` | The model, for example `gemini-3.5-flash-lite`. |
-| `DATABASE_URL` | A Postgres connection string. **Set this in production.** |
-| `NOTEWISE_DATA_DIR` | Where the SQLite file lives when `DATABASE_URL` is unset. Defaults to `data/`. |
-| `NOTEWISE_MAX_STORAGE_MB` | Total upload budget, default 300. |
-| `NOTEWISE_REASONING_EFFORT` | Gemini's thinking level for numerical work, default `medium`. |
-
-### Permanent storage
-
-Set `DATABASE_URL` to a Postgres connection string — a free [Neon](https://neon.tech) database works
-well. Without it, data is written to a local SQLite file, which survives restarts on your own
-computer but **not** on a host with an ephemeral filesystem such as Render's free plan. Tables are
-created and migrated automatically at startup.
-
-### Tests
-
-```bash
-python -m unittest discover -s tests   # 38 tests: extraction, retrieval, calculation, API
-node --test tests/test_render.js       # 9 tests: Markdown and maths rendering
-```
-
----
 
 ## Limitations
 
