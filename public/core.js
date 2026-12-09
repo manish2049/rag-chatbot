@@ -1,5 +1,33 @@
 /* Shared helpers, API access, dialogs and page routing. */
 const $ = selector => document.querySelector(selector);
+const ICONS = {
+  dashboard: '<path d="M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"/>',
+  documents: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/>',
+  practice: '<path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/>',
+  exam: '<path d="M7 4h10v17H7zM9 4V3h6v1M10 10h4M10 14h4M10 18h2"/>',
+  results: '<path d="M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+  ask: '<path d="M21 12a8 8 0 1 1-3.2-6.4M12 17v.01M12 14c0-2 2.5-2 2.5-4A2.5 2.5 0 0 0 10 8.5"/>',
+  upload: '<path d="M12 16V4m0 0L8 8m4-4 4 4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+  pdf: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/><path d="M9 17v-5h1.5a1.5 1.5 0 0 1 0 3H9M14 17v-5h2"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-7 8"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  next: '<path d="M9 5l7 7-7 7"/>',
+  download: '<path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/>',
+  print: '<path d="M7 9V3h10v6M7 19H5a2 2 0 0 1-2-2v-5h18v5a2 2 0 0 1-2 2h-2M7 15h10v6H7z"/>',
+  trash: '<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+  eye: '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>',
+  check: '<path d="M5 13l4 4L19 7"/>',
+};
+function icon(name, className = 'icon') {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  node.setAttribute('viewBox', '0 0 24 24');
+  node.setAttribute('aria-hidden', 'true');
+  node.setAttribute('class', className);
+  node.innerHTML = ICONS[name] || '';
+  return node;
+}
 const state = {documents: [], settings: {name: '', institution: '', difficulty: 'medium', count: 5}};
 
 function h(tag, props = {}, ...children) {
@@ -35,7 +63,7 @@ async function api(path, options = {}) {
 let toastTimer;
 function toast(message, bad = false) {
   const box = $('#toast');
-  box.textContent = message;
+  box.replaceChildren(icon(bad ? 'info' : 'check', 'icon'), h('span', {}, message));
   box.className = `toast show${bad ? ' bad' : ''}`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => box.className = 'toast', bad ? 7000 : 3500);
@@ -86,9 +114,9 @@ function empty(title, text, link, linkText) {
 }
 function documentPicker(chosen) {
   const ready = readyDocuments();
-  if (!ready.length) return empty('No documents yet', 'Upload your study material first.', '#documents', 'Add documents');
-  return h('div', {class: 'checks'}, ready.map(d => h('label', {},
-    h('input', {type: 'checkbox', value: d.id, checked: chosen ? chosen.includes(d.id) : true}), ' ', d.name)));
+  if (!ready.length) return empty('Nothing to work from yet', 'Add a PDF or a photo of your notes, and it will show up here.', '#documents', 'Add your notes');
+  return h('div', {class: 'checks'}, ready.map(d => h('label', {title: d.name},
+    h('input', {type: 'checkbox', value: d.id, checked: chosen ? chosen.includes(d.id) : true}), h('span', {}, d.name))));
 }
 const picked = box => [...box.querySelectorAll('input[type=checkbox]:checked')].map(i => i.value);
 function difficultyPicker(name, value) {
@@ -97,20 +125,28 @@ function difficultyPicker(name, value) {
 }
 
 const pages = {};  // name -> function(argument) that fills the page
-const TITLES = {dashboard: 'DASHBOARD', documents: 'MY DOCUMENTS', practice: 'PRACTICE', exam: 'CREATE EXAM PAPER',
-  take: 'ATTEMPT', paper: 'EXAM PAPER', results: 'MY RESULTS', settings: 'SETTINGS', ask: 'ASK NOTEWISE'};
-const PARENT = {take: 'practice', paper: 'exam', ask: ''};
+const TITLES = {dashboard: 'Dashboard', documents: 'My Documents', practice: 'Practice', exam: 'Create Exam Paper',
+  take: 'Attempt', paper: 'Exam paper', results: 'My Results', settings: 'Settings', ask: 'Ask Notewise'};
+const PARENT = {take: 'practice', paper: 'exam', ask: null, results: null, documents: null, practice: null, exam: null, settings: null, dashboard: null};
 async function route() {
   let [name, argument] = location.hash.slice(1).split('/');
   if (!TITLES[name]) name = 'dashboard';
-  document.querySelectorAll('.page').forEach(page => page.hidden = page.id !== `page-${name}`);
+  const shown = $(`#page-${name}`);
+  document.querySelectorAll('.page').forEach(page => page.hidden = page !== shown);
+  shown.classList.remove('entering');
+  void shown.offsetWidth;  // restart the transition even when the hash changes within a page
+  shown.classList.add('entering');
   const active = PARENT[name] ?? name;
   document.querySelectorAll('[data-nav]').forEach(link => {
     const current = link.dataset.nav === active;
     link.classList.toggle('active', current);
     if (current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });
-  $('#crumb').textContent = TITLES[name];
+  const parent = PARENT[name];
+  const trail = [h('a', {href: '#dashboard'}, 'Notewise')];
+  if (parent) trail.push(h('a', {href: `#${parent}`}, TITLES[parent]));
+  trail.push(h('strong', {id: 'crumb'}, TITLES[name]));
+  $('#breadcrumb').replaceChildren(...trail.flatMap((node, i) => i ? [h('span', {'aria-hidden': 'true'}, '/'), node] : [node]));
   closeMenu();
   window.scrollTo(0, 0);
   try { await pages[name]?.(argument); }
@@ -126,6 +162,15 @@ function setCollapsed(value) {
   document.body.classList.toggle('collapsed', value);
   $('#collapseButton').setAttribute('aria-label', value ? 'Expand sidebar' : 'Collapse sidebar');
 }
+// One of these shows at the foot of the sidebar, changing with the day.
+const TIPS = ['Testing yourself beats rereading. Even getting it wrong helps it stick.',
+  'Short sets, often. Ten questions today will outlast an hour on Sunday.',
+  'Check every number against the page it came from. Notewise shows you where.',
+  'Stuck on a topic? Put it in the topic box and practise only that.',
+  'Sit the paper before you open the answer key. It is worth more that way.'];
+document.querySelectorAll('.nav-item[data-nav]').forEach(link => link.querySelector('.nav-icon')?.replaceChildren(icon(link.dataset.nav)));
+$('.ask-link').prepend(icon('ask'));
+$('#sideTip').textContent = TIPS[Math.floor(Date.now() / 864e5) % TIPS.length];
 try { setCollapsed(localStorage.getItem('notewise.collapsed') === '1'); } catch { /* private window */ }
 $('#collapseButton').addEventListener('click', () => {
   setCollapsed(!document.body.classList.contains('collapsed'));

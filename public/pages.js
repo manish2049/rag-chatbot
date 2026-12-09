@@ -1,4 +1,9 @@
 /* Dashboard, My Documents, Practice, exam papers, attempts, results and settings. */
+// A panel that says what the AI is doing, so a slow request never looks like a hang.
+function working(form, message) {
+  form.querySelector('.working-panel')?.remove();
+  form.append(h('div', {class: 'working-panel'}, h('i', {}), h('span', {}, message)));
+}
 const head = (title, text, ...actions) => h('header', {class: 'page-head'}, h('div', {}, h('h1', {}, title), text ? h('p', {}, text) : null),
   actions.length ? h('div', {class: 'actions'}, actions) : null);
 const card = (title, ...children) => h('section', {class: 'card'}, title ? h('h2', {}, title) : null, children);
@@ -11,54 +16,116 @@ const MODES = [
 const modeCards = selected => h('div', {class: 'mode-grid three'}, MODES.map(([key, symbol, tone, title, text]) =>
   h('a', {class: `mode-card${selected === key ? ' selected' : ''}`, href: `#practice/${key}`},
     h('span', {class: `mode-icon ${tone}`}, symbol), h('span', {}, h('strong', {}, title), h('small', {}, text)), h('span', {class: 'mode-arrow'}, '↗'))));
+// Separate spans rather than a dot-joined string, so the meta stays scannable.
+const meta = (...parts) => h('small', {}, parts.filter(Boolean).map(t => h('span', {}, t)));
 const attemptRow = (a, extra) => h('li', {}, h('a', {href: `#results/${a.id}`}, h('strong', {}, a.title),
-  h('small', {}, `${KINDS[a.kind]} · ${capital(a.difficulty)} · ${when(a.created_at)}`)),
+  meta(capital(a.difficulty), when(a.created_at))),
+  h('span', {class: `badge ${a.kind === 'exam' ? 'exam-tag' : ''}`}, KINDS[a.kind]),
   h('b', {}, `${a.score}/${a.total_marks}`, h('small', {}, `${a.percentage}%`)), extra);
+
+// Recent scores as a small drawn line: the first thing a returning student wants to see.
+function sparkline(attempts) {
+  const points = [...attempts].reverse().slice(-12).map(a => a.percentage);
+  if (points.length < 2) return null;
+  const ns = 'http://www.w3.org/2000/svg';
+  const node = (tag, attributes) => {
+    const el = document.createElementNS(ns, tag);
+    Object.entries(attributes).forEach(([k, v]) => el.setAttribute(k, v));
+    return el;
+  };
+  const x = i => i * 200 / (points.length - 1);
+  const y = v => 54 - v * 0.48;
+  const svg = node('svg', {viewBox: '-3 -3 206 60', role: 'img',
+    'aria-label': `Your last ${points.length} scores, oldest first: ${points.map(p => p + '%').join(', ')}`});
+  svg.append(node('path', {d: points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p).toFixed(1)}`).join(' ')}));
+  svg.append(node('circle', {cx: x(points.length - 1), cy: y(points.at(-1)), r: 4}));
+  return svg;
+}
+
+const FEATURES = [
+  ['documents', 'My Documents', 'Upload PDFs and photos of your notes. They stay until you delete them.'],
+  ['exam', 'Create Exam Paper', 'A 30 or 50 mark paper from your own material, with answer key and solutions.'],
+  ['results', 'My Results', 'Every attempt, with marks, feedback and how you are trending.'],
+  ['ask', 'Ask Notewise', 'Ask a question and get an answer from your notes, with the page it came from.'],
+  ['settings', 'Settings', 'Your name, default difficulty, and your private access key.'],
+];
+const featureCards = counts => h('div', {class: 'features'}, FEATURES.map(([key, title, text]) =>
+  h('a', {class: 'feature', href: `#${key}`},
+    h('span', {class: 'feature-icon'}, icon(key)),
+    h('span', {class: 'feature-body'}, h('strong', {}, title), h('small', {}, text)),
+    h('span', {class: 'feature-go'}, counts[key] ? h('em', {}, counts[key]) : null, icon('next')))));
 
 // --- dashboard -------------------------------------------------------------
 pages.dashboard = async () => {
   const [, results, sets] = await Promise.all([loadDocuments(), api('/api/results'), api('/api/sets')]);
   const {stats, attempts} = results;
   const activity = [
-    ...state.documents.map(d => ({at: d.created_at, text: `Uploaded ${d.name}`, link: '#documents'})),
-    ...sets.sets.map(s => ({at: s.created_at, text: `Generated ${s.title}`, link: s.kind === 'exam' ? `#paper/${s.id}` : `#take/${s.id}`})),
-    ...attempts.map(a => ({at: a.created_at, text: `Completed ${a.title} (${a.percentage}%)`, link: `#results/${a.id}`}))
+    ...state.documents.map(d => ({at: d.created_at, text: `Added ${d.name}`, link: '#documents'})),
+    ...sets.sets.map(s => ({at: s.created_at, text: `Made ${s.title}`, link: s.kind === 'exam' ? `#paper/${s.id}` : `#take/${s.id}`})),
+    ...attempts.map(a => ({at: a.created_at, text: `Finished ${a.title}, scoring ${a.percentage}%`, link: `#results/${a.id}`}))
   ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 6);
+
   const name = state.settings.name;
+  const latest = attempts[0];
+  const line = sparkline(attempts);
+  const greeting = latest
+    ? [h('h1', {}, name ? `Welcome back, ${name}.` : 'Welcome back.'),
+       h('p', {}, `You last scored ${latest.percentage}% on the ${latest.title}. `
+         + (readyDocuments().length ? 'Pick up where you left off, or try a different question type.' : 'Add more notes to widen what you can be asked.'))]
+    : [h('h1', {}, 'Your notes, ', h('i', {}, 'exam ready'), '.'),
+       h('p', {}, readyDocuments().length
+         ? 'Your material is in. Generate some questions and see what actually stuck.'
+         : 'Add a PDF or a photo of your notes. Notewise reads them and writes practice questions you can answer here.')];
+
   $('#page-dashboard').replaceChildren(
-    head(name ? `Welcome back, ${name}` : 'Welcome to Notewise', 'Turn your study materials into practice that actually sticks.'),
+    h('section', {class: 'hero'},
+      h('div', {}, greeting,
+        h('div', {class: 'hero-actions'},
+          readyDocuments().length
+            ? [h('a', {class: 'button', href: '#practice'}, 'Practise now'), h('a', {class: 'button ghost', href: '#exam'}, 'Make an exam paper')]
+            : [h('a', {class: 'button', href: '#documents'}, 'Add your notes'), h('a', {class: 'button ghost', href: '#practice'}, 'See how practice works')])),
+      line ? h('div', {class: 'spark'}, line, h('b', {}, `${latest.percentage}%`), h('span', {}, 'latest score')) : null),
+
     h('div', {class: 'stats'}, stat('Documents', state.documents.length), stat('Quizzes attempted', stats.quizzes),
-      stat('Examinations attempted', stats.exams), stat('Average score', percent(stats.average))),
+      stat('Exams attempted', stats.exams), stat('Average score', percent(stats.average))),
+
     card('Practice', modeCards()),
-    h('div', {class: 'quick'}, h('a', {class: 'button', href: '#exam'}, 'Create exam paper'),
-      h('a', {class: 'button ghost', href: '#documents'}, 'My documents'), h('a', {class: 'button ghost', href: '#ask'}, 'Ask Notewise')),
+
+    h('section', {class: 'card'}, h('h2', {}, 'Everything else'),
+      featureCards({documents: state.documents.length, results: attempts.length,
+        exam: sets.sets.filter(s => s.kind === 'exam').length})),
+
     h('div', {class: 'columns'},
       card('Recent results', attempts.length ? h('ul', {class: 'rows'}, attempts.slice(0, 4).map(a => attemptRow(a)))
-        : h('p', {class: 'muted'}, 'Your scores will appear here after your first quiz.')),
+        : h('p', {class: 'muted'}, 'Scores show up here once you finish a set.')),
       card('Recent activity', activity.length ? h('ul', {class: 'rows'}, activity.map(a => h('li', {},
-        h('a', {href: a.link}, h('strong', {}, a.text), h('small', {}, when(a.at))))))
-        : h('p', {class: 'muted'}, 'Nothing yet. Start by uploading a document.'))));
+        h('a', {href: a.link}, h('strong', {}, a.text), meta(when(a.at))))))
+        : h('p', {class: 'muted'}, 'Nothing yet. Start by adding a document.'))));
 };
 
 // --- documents -------------------------------------------------------------
 function renderDocuments(processing = []) {
   const list = $('#documentList');
   if (!state.documents.length && !processing.length) {
-    list.replaceChildren(empty('No documents yet', 'Add a PDF or a photo of your notes above.'));
+    list.replaceChildren(empty('No notes yet', 'Drop a PDF or a photo of your notes above and Notewise will read them.'));
     return;
   }
-  const rows = processing.map(name => h('tr', {}, h('td', {}, name), h('td', {}, '—'), h('td', {}, '—'), h('td', {}, 'Now'),
-    h('td', {}, h('span', {class: 'badge'}, 'Processing…')), h('td', {})));
+  const fileName = (name, kind) => h('span', {class: 'file-name'}, icon(kind === 'pdf' ? 'pdf' : 'image', 'file-icon'), h('span', {}, name));
+  const rows = processing.map(name => h('tr', {class: 'working'},
+    h('td', {}, fileName(name, name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'image')),
+    h('td', {}, '—'), h('td', {}, '—'), h('td', {}, 'Just now'),
+    h('td', {'data-label': 'Status'}, h('span', {class: 'badge working-badge'}, 'Reading…'), h('span', {class: 'progress'})),
+    h('td', {})));
   rows.push(...state.documents.map(d => h('tr', {},
-    h('td', {}, d.name), h('td', {'data-label': 'Type'}, d.kind.toUpperCase()), h('td', {'data-label': 'Size'}, fileSize(d.size)),
-    h('td', {'data-label': 'Uploaded'}, when(d.created_at)),
-    h('td', {'data-label': 'Status'}, h('span', {class: `badge ${d.status}`, title: d.error}, capital(d.status))),
+    h('td', {}, fileName(d.name, d.kind)), h('td', {'data-label': 'Type'}, d.kind.toUpperCase()),
+    h('td', {'data-label': 'Size'}, fileSize(d.size)), h('td', {'data-label': 'Added'}, when(d.created_at)),
+    h('td', {'data-label': 'Status'}, h('span', {class: `badge ${d.status}`, title: d.error}, d.status === 'ready' ? 'Ready' : capital(d.status))),
     h('td', {class: 'row-actions'},
-      h('button', {type: 'button', class: 'button small ghost', onclick: () => preview(d)}, 'Open'),
-      h('button', {type: 'button', class: 'button small ghost', onclick: () => documentDetails(d)}, 'Details'),
-      h('button', {type: 'button', class: 'button small danger-outline', onclick: () => removeDocument(d)}, 'Delete')))));
+      h('button', {type: 'button', class: 'button small ghost', title: `Preview ${d.name}`, onclick: () => preview(d)}, icon('eye'), 'Open'),
+      h('button', {type: 'button', class: 'button small ghost', title: 'Size, pages and extracted text', onclick: () => documentDetails(d)}, 'Details'),
+      h('button', {type: 'button', class: 'button small danger-outline', title: `Delete ${d.name}`, onclick: () => removeDocument(d)}, icon('trash'), 'Delete')))));
   list.replaceChildren(h('table', {class: 'documents'}, h('thead', {}, h('tr', {},
-    ['Filename', 'Type', 'Size', 'Uploaded', 'Status', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows)));
+    ['File', 'Type', 'Size', 'Added', 'Status', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows)));
 }
 function preview(d) {
   const url = `/api/documents/${d.id}/file`;
@@ -69,7 +136,8 @@ async function documentDetails(d) {
   const data = await api(`/api/documents/${d.id}`).catch(error => toast(error.message, true));
   if (!data) return;
   modal(data.name, [
-    h('p', {}, `${data.kind.toUpperCase()} · ${fileSize(data.size)} · ${plural(data.pages, 'page')} · ${data.characters.toLocaleString()} characters · uploaded ${when(data.created_at)}`),
+    h('p', {}, `${data.kind.toUpperCase()}, ${fileSize(data.size)}, ${plural(data.pages, 'page')}, `
+      + `${data.characters.toLocaleString()} characters of readable text. Added ${when(data.created_at)}.`),
     data.error ? h('p', {class: 'bad-text'}, data.error) : null,
     h('h4', {}, `Extracted text (${plural(data.passages.length, 'passage')})`),
     data.passages.map(p => h('details', {}, h('summary', {}, `Page ${p.page}: ${p.text.slice(0, 70)}…`), h('pre', {}, p.text)))], [], true);
@@ -100,7 +168,15 @@ async function upload(files) {
   await loadDocuments().catch(() => {});
   renderDocuments();
 }
-pages.documents = async () => { await loadDocuments(); renderDocuments(); };
+pages.documents = async () => {
+  await loadDocuments();
+  $('#page-documents .page-head').replaceChildren(
+    h('div', {}, h('h1', {}, 'My Documents'),
+      h('p', {}, 'Upload PDFs or photos of your notes. They stay here, on any device you sign in from, until you delete them.')),
+    h('div', {class: 'actions'}, h('button', {type: 'button', class: 'button', onclick: () => $('#fileInput').click()},
+      icon('upload'), 'Upload document')));
+  renderDocuments();
+};
 $('#fileInput').addEventListener('change', event => upload(event.target.files));
 ['dragenter', 'dragover'].forEach(type => $('#dropzone').addEventListener(type, event => { event.preventDefault(); $('#dropzone').classList.add('dragover'); }));
 ['dragleave', 'drop'].forEach(type => $('#dropzone').addEventListener(type, event => { event.preventDefault(); $('#dropzone').classList.remove('dragover'); }));
@@ -110,14 +186,16 @@ $('#dropzone').addEventListener('drop', event => upload(event.dataTransfer.files
 const forms = {};  // kept so a half-filled form survives moving between pages
 function setList(sets, title) {
   if (!sets.length) return null;
-  return card(title, h('ul', {class: 'rows'}, sets.slice(0, 8).map(s => h('li', {},
-    h('a', {href: s.kind === 'exam' ? `#paper/${s.id}` : `#take/${s.id}`}, h('strong', {}, s.title),
-      h('small', {}, `${capital(s.difficulty)} · ${s.total_marks} marks · ${when(s.created_at)}`)),
-    h('span', {class: 'badge'}, s.kind === 'exam' ? 'View' : 'Attempt')))));
+  return card(title, h('ul', {class: 'rows'}, sets.slice(0, 8).map(s => {
+    const link = s.kind === 'exam' ? `#paper/${s.id}` : `#take/${s.id}`;
+    return h('li', {}, h('a', {href: link}, h('strong', {}, s.title),
+      meta(capital(s.difficulty), `${s.total_marks} marks`, when(s.created_at))),
+      h('a', {class: 'button small ghost', href: link}, s.kind === 'exam' ? 'Open paper' : 'Attempt'));
+  })));
 }
 function practiceForm(kind) {
   const documents = h('div', {});
-  const topics = h('input', {placeholder: 'e.g. kinetic energy, Chapter 3 (leave empty for everything)', maxlength: '500'});
+  const topics = h('input', {placeholder: 'e.g. kinetic energy, Chapter 3', maxlength: '500'});
   const count = h('input', {type: 'number', min: '1', max: '20', value: String(state.settings.count), required: true});
   const difficulty = difficultyPicker(`difficulty-${kind}`, state.settings.difficulty);
   const button = h('button', {type: 'submit', class: 'button'}, 'Generate questions');
@@ -125,14 +203,18 @@ function practiceForm(kind) {
     event.preventDefault();
     const ids = picked(documents);
     if (!ids.length) return toast('Select at least one document.', true);
+    working(element, 'Reading your material and writing questions. This usually takes under a minute.');
     busy(button, 'Writing questions…', async () => {
-      const set = await api('/api/sets/practice', {method: 'POST', json: {type: kind, document_ids: ids, topics: topics.value,
-        difficulty: difficulty.querySelector(':checked').value, count: Number(count.value)}});
-      location.hash = `take/${set.id}`;
+      try {
+        const set = await api('/api/sets/practice', {method: 'POST', json: {type: kind, document_ids: ids, topics: topics.value,
+          difficulty: difficulty.querySelector(':checked').value, count: Number(count.value)}});
+        location.hash = `take/${set.id}`;
+      } finally { element.querySelector('.working-panel')?.remove(); }
     });
   }}, h('h2', {}, MODES.find(m => m[0] === kind)[3]),
     h('div', {class: 'field'}, h('span', {}, 'Source documents'), documents),
-    h('label', {class: 'field'}, 'Topic or chapter (optional)', topics),
+    h('label', {class: 'field'}, 'Topic or chapter',
+      h('span', {class: 'hint'}, 'Narrow the questions to one idea. Leave empty to use everything.'), topics),
     h('div', {class: 'field-row'}, difficulty, h('label', {class: 'field'}, 'Number of questions', count)), button);
   return {element, documents};
 }
@@ -146,7 +228,7 @@ pages.practice = async kind => {
     forms[chosen].documents.replaceChildren(documentPicker(previous));
     config = forms[chosen].element;
   }
-  $('#page-practice').replaceChildren(head('Practice', 'Pick a question type, answer in the app, and get marked.'),
+  $('#page-practice').replaceChildren(head('Practice', 'Pick a question type, answer it here, and get marked straight away.'),
     modeCards(chosen), config, setList(sets.filter(s => s.kind !== 'exam'), 'Your question sets') ?? '');
 };
 
@@ -172,38 +254,88 @@ function answerInput(q, draft, save) {
 pages.take = async id => {
   const page = $('#page-take');
   if (page.dataset.set === id && page.childElementCount) return startClock(id);
-  page.replaceChildren(h('p', {class: 'muted'}, 'Loading questions…'));
+  page.replaceChildren(h('p', {class: 'muted'}, 'Loading your questions…'));
   const set = await api(`/api/sets/${id}`);
   const draft = readDraft(id);
-  const save = () => writeDraft(id, draft);
-  const button = h('button', {type: 'submit', class: 'button'}, 'Submit answers');
-  let section;
-  const body = set.questions.map(q => {
-    const title = set.kind === 'exam' && q.section !== section ? h('h2', {class: 'section-title'}, q.section) : null;
-    section = q.section;
-    return [title, h('article', {class: 'card question'}, h('div', {class: 'question-head'}, h('b', {}, `Q${q.number}`), h('span', {}, plural(q.marks, 'mark'))),
-      rich(q.question), answerInput(q, draft, save))];
-  });
+  const save = () => { writeDraft(id, draft); drawProgress(); };
+  const answered = q => {
+    const a = draft.answers[q.id] || {};
+    return q.type === 'mcq' ? a.choice !== null && a.choice !== undefined : Boolean((a.final || a.text || '').trim());
+  };
+
+  let current = 0;
+  const cards = set.questions.map((q, index) => h('article', {class: 'card question'},
+    h('div', {class: 'question-head'},
+      h('b', {}, `Q${q.number}`),
+      q.section ? h('span', {class: 'badge'}, q.section.replace(/^Section \w+ – /, '')) : null,
+      h('span', {}, plural(q.marks, 'mark'))),
+    rich(q.question),
+    answerInput(q, draft, save)));
+
+  // One question at a time by default; the whole paper is a click away.
+  let mode = 'one';
+  const dots = h('div', {class: 'dots'});
+  const counter = h('span', {class: 'progress-count'});
+  const bar = h('i', {}, h('em', {}));
+  const previous = h('button', {type: 'button', class: 'button ghost', onclick: () => go(current - 1)}, icon('back'), 'Previous');
+  const next = h('button', {type: 'button', class: 'button ghost', onclick: () => go(current + 1)}, 'Next', icon('next'));
+  const submit = h('button', {type: 'submit', class: 'button'}, 'Finish and submit');
+  const toggle = h('button', {type: 'button', class: 'button small ghost', onclick: () => {
+    mode = mode === 'one' ? 'all' : 'one';
+    toggle.textContent = mode === 'one' ? 'View whole paper' : 'One at a time';
+    drawProgress();
+  }}, 'View whole paper');
+
+  function drawProgress() {
+    const done = set.questions.filter(answered).length;
+    counter.textContent = mode === 'one'
+      ? `Question ${current + 1} of ${set.questions.length} · ${done} answered`
+      : `${done} of ${set.questions.length} answered`;
+    bar.firstChild.style.width = `${100 * done / set.questions.length}%`;
+    dots.replaceChildren(...set.questions.map((q, i) => h('button', {type: 'button',
+      class: `dot${answered(q) ? ' done' : ''}${mode === 'one' && i === current ? ' here' : ''}`,
+      'aria-label': `Question ${i + 1}${answered(q) ? ', answered' : ''}`, onclick: () => { mode = 'one'; toggle.textContent = 'View whole paper'; go(i); }})));
+    cards.forEach((cardNode, i) => cardNode.hidden = mode === 'one' && i !== current);
+    previous.disabled = mode !== 'one' || current === 0;
+    next.disabled = mode !== 'one' || current === set.questions.length - 1;
+    previous.hidden = next.hidden = mode !== 'one';
+  }
+  function go(index) {
+    current = Math.min(Math.max(index, 0), set.questions.length - 1);
+    drawProgress();
+    cards[current].scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    cards[current].querySelector('input, textarea')?.focus({preventScroll: true});
+  }
+
   page.dataset.set = id;
   page.dataset.limit = set.duration * 60;
-  page.replaceChildren(head(set.title, `${capital(set.difficulty)} · ${set.total_marks} marks`, h('span', {class: 'clock', id: 'clock'})),
+  page.replaceChildren(
+    head(set.title, `${capital(set.difficulty)} difficulty, ${set.total_marks} marks in total. Your answers are saved as you go.`,
+      h('a', {class: 'button small ghost', href: set.kind === 'exam' ? `#paper/${id}` : '#practice'}, icon('back'), 'Leave'),
+      h('span', {class: 'clock', id: 'clock'})),
     set.warning ? h('div', {class: 'notice'}, set.warning) : '',
+    h('div', {class: 'progress-bar'}, counter, bar, toggle),
+    dots,
     h('form', {onsubmit: async event => {
       event.preventDefault();
-      const blank = set.questions.filter(q => { const a = draft.answers[q.id]; return a.choice === null && !a.final.trim() && !a.text.trim(); }).length;
-      if (blank && !await confirmAction('Submit with blanks?', `${plural(blank, 'question')} not answered.`, 'Submit anyway')) return;
-      busy(button, 'Marking…', async () => {
-        const result = await api(`/api/sets/${id}/attempts`, {method: 'POST', json: {answers: Object.values(draft.answers), time_taken: draft.seconds}});
+      const blank = set.questions.filter(q => !answered(q)).length;
+      if (blank && !await confirmAction('Submit with blanks?',
+        `${plural(blank, 'question')} not answered. They will score zero.`, 'Submit anyway')) return;
+      busy(submit, 'Marking your answers…', async () => {
+        const result = await api(`/api/sets/${id}/attempts`,
+          {method: 'POST', json: {answers: Object.values(draft.answers), time_taken: draft.seconds}});
         try { localStorage.removeItem(draftKey(id)); } catch { /* ignore */ }
         clearInterval(timer);
         page.dataset.set = '';
         page.replaceChildren();
         location.hash = `results/${result.id}`;
       });
-    }}, body, button));
+    }}, cards, h('div', {class: 'attempt-footer'}, previous, next, submit)));
   page.draft = draft;
+  drawProgress();
   startClock(id);
 };
+
 function startClock(id) {
   const page = $('#page-take');
   clearInterval(timer);
@@ -211,7 +343,7 @@ function startClock(id) {
     const limit = Number(page.dataset.limit), used = page.draft.seconds;
     const clock = $('#clock');
     if (!clock) return;
-    clock.textContent = !limit ? `Time ${duration(used)}` : used < limit ? `${duration(limit - used)} left` : `Time is up · ${duration(used)} used`;
+    clock.textContent = !limit ? `Time ${duration(used)}` : used < limit ? `${duration(limit - used)} left` : `Time is up, ${duration(used)} used`;
     clock.classList.toggle('over', Boolean(limit) && used >= limit);
   };
   draw();
@@ -228,10 +360,10 @@ let examForm;
 function buildExamForm() {
   const documents = h('div', {});
   const type = h('fieldset', {class: 'segmented'}, h('legend', {}, 'Examination type'),
-    [['mid', 'Mid-Semester · 30 marks'], ['end', 'End-Semester · 50 marks']].map(([value, label], i) =>
+    [['mid', 'Mid-semester, 30 marks'], ['end', 'End-semester, 50 marks']].map(([value, label], i) =>
       h('label', {}, h('input', {type: 'radio', name: 'exam-type', value, checked: i === 0}), h('span', {}, label))));
-  const topics = h('input', {placeholder: 'Comma-separated; leave empty for the whole material', maxlength: '500'});
-  const institution = h('input', {placeholder: 'Printed at the top of the paper (optional)', maxlength: '120', value: state.settings.institution});
+  const topics = h('input', {placeholder: 'Leave empty for the whole material', maxlength: '500'});
+  const institution = h('input', {placeholder: 'Your college or university', maxlength: '120', value: state.settings.institution});
   const difficulty = difficultyPicker('exam-difficulty', state.settings.difficulty);
   const number = (value, step = '1', max = '40') => h('input', {type: 'number', min: '0', max, step, value: String(value)});
   const counts = {mcq: number(5), numerical: number(3), theory: number(2)};
@@ -273,23 +405,37 @@ function buildExamForm() {
     summary.replaceChildren(...parts);
     button.disabled = !data.valid;
   }
-  const element = h('form', {class: 'card config', onsubmit: async event => {
+  const step = (number, title, note, ...body) => h('section', {class: 'step'},
+    h('div', {class: 'step-head'}, h('span', {class: 'step-number'}, String(number)),
+      h('div', {}, h('h3', {}, title), note ? h('p', {}, note) : null)),
+    h('div', {class: 'step-body'}, body));
+  const element = h('form', {class: 'card config wizard', onsubmit: async event => {
     event.preventDefault();
     const ids = picked(documents);
-    if (!ids.length) return toast('Select at least one document.', true);
-    if (!await confirmAction('Generate this paper?', summary.querySelector('p').textContent.replace(' ✓', '') + '. Generation can take up to a minute.', 'Generate')) return;
+    if (!ids.length) return toast('Choose at least one document to set the paper from.', true);
+    if (!await confirmAction('Generate this paper?', summary.querySelector('p').textContent.replace(' ✓', '') + '. This can take up to a minute.', 'Generate')) return;
+    working(element, 'Choosing passages, writing questions and checking every calculation. This can take a minute.');
     busy(button, 'Setting your paper…', async () => {
-      const set = await api('/api/sets/exam', {method: 'POST', json: {...request(), document_ids: ids, topics: topics.value,
-        difficulty: difficulty.querySelector(':checked').value, institution: institution.value}});
-      location.hash = `paper/${set.id}`;
+      try {
+        const set = await api('/api/sets/exam', {method: 'POST', json: {...request(), document_ids: ids, topics: topics.value,
+          difficulty: difficulty.querySelector(':checked').value, institution: institution.value}});
+        location.hash = `paper/${set.id}`;
+      } finally { element.querySelector('.working-panel')?.remove(); }
     });
-  }}, type,
-    h('div', {class: 'field'}, h('span', {}, 'Source documents'), documents),
-    h('label', {class: 'field'}, 'Topics or chapters (optional)', topics), difficulty,
-    h('div', {class: 'field-row'}, [['mcq', 'MCQs'], ['numerical', 'Numerical questions'], ['theory', 'Theoretical questions']]
-      .map(([key, label]) => h('label', {class: 'field'}, label, counts[key]))),
-    h('label', {class: 'inline'}, custom, ' Set the marks per question myself'), marksRow, summary,
-    h('label', {class: 'field'}, 'Institution heading', institution), button);
+  }},
+    step(1, 'What to set it from', 'Questions are written only from the material you pick here.',
+      h('div', {class: 'field'}, h('span', {}, 'Source documents'), documents),
+      h('label', {class: 'field'}, 'Topics or chapters',
+        h('span', {class: 'hint'}, 'Comma-separated, for example: kinetic energy, momentum. Leave empty to cover everything.'), topics)),
+    step(2, 'The shape of the paper', 'Pick the exam and how many questions of each type. The marks are worked out for you.',
+      type, difficulty,
+      h('div', {class: 'field-row'}, [['mcq', 'MCQs'], ['numerical', 'Numerical questions'], ['theory', 'Theoretical questions']]
+        .map(([key, label]) => h('label', {class: 'field'}, label, counts[key]))),
+      h('label', {class: 'inline'}, custom, ' Set the marks per question myself'), marksRow, summary),
+    step(3, 'Finish up', null,
+      h('label', {class: 'field'}, 'Institution heading',
+        h('span', {class: 'hint'}, 'Printed at the top of the paper and its PDFs. Optional.'), institution),
+      button));
   element.addEventListener('input', event => { if (event.target !== topics && event.target !== institution && !documents.contains(event.target)) plan(); });
   plan();
   return {element, documents};
@@ -299,18 +445,21 @@ pages.exam = async () => {
   examForm ??= buildExamForm();
   const previous = examForm.documents.querySelector('input') ? picked(examForm.documents) : null;
   examForm.documents.replaceChildren(documentPicker(previous));
-  $('#page-exam').replaceChildren(head('Create Exam Paper', 'A university-style paper from your own material.'), examForm.element,
+  $('#page-exam').replaceChildren(head('Create Exam Paper', 'A university-style paper built from your own material, with the marks adding up exactly.'), examForm.element,
     setList(sets.filter(s => s.kind === 'exam'), 'Your papers') ?? '');
 };
 pages.paper = async id => {
   const page = $('#page-paper');
   page.replaceChildren(h('p', {class: 'muted'}, 'Loading paper…'));
   const set = await api(`/api/sets/${id}`);
-  const download = (kind, label, ghost = true) => h('a', {class: `button small${ghost ? ' ghost' : ''}`, href: `/api/sets/${id}/pdf?kind=${kind}`, download: ''}, label);
+  const download = (kind, label, ghost = true) => h('a', {class: `button small${ghost ? ' ghost' : ''}`,
+    href: `/api/sets/${id}/pdf?kind=${kind}`, download: ''}, icon('download'), label);
   let section;
   page.replaceChildren(
-    head(set.title, 'Answer keys are separate downloads, so the paper stays clean.', h('a', {class: 'button', href: `#take/${id}`}, 'Attempt online')),
-    h('div', {class: 'quick'}, download('paper', 'Download PDF', false), h('button', {type: 'button', class: 'button small ghost', onclick: () => window.print()}, 'Print'),
+    head(set.title, 'The answer key and solutions are separate downloads, so you can sit the paper first.',
+      h('a', {class: 'button small ghost', href: '#exam'}, icon('back'), 'All papers'),
+      h('a', {class: 'button', href: `#take/${id}`}, 'Attempt online')),
+    h('div', {class: 'quick'}, download('paper', 'Download PDF', false), h('button', {type: 'button', class: 'button small ghost', onclick: () => window.print()}, icon('print'), 'Print'),
       download('key', 'Answer key PDF'), download('solutions', 'Solutions PDF')),
     set.warning ? h('div', {class: 'notice'}, set.warning) : '',
     h('article', {class: 'sheet'},
@@ -359,8 +508,8 @@ async function resultsList() {
   const {attempts, stats} = await api('/api/results');
   const page = $('#page-results');
   if (!attempts.length) {
-    page.replaceChildren(head('My Results', 'Every quiz and exam you complete is recorded here.'),
-      empty('No results yet', 'Finish a practice set or an exam to see your performance.', '#practice', 'Start practising'));
+    page.replaceChildren(head('My Results', 'Every quiz and exam you finish is kept here.'),
+      empty('Nothing scored yet', 'Finish a practice set and your marks, feedback and progress will appear here.', '#practice', 'Start practising'));
     return;
   }
   const clear = h('button', {type: 'button', class: 'button small danger-outline', onclick: async () => {
@@ -368,14 +517,30 @@ async function resultsList() {
     try { await api('/api/results?confirm=DELETE', {method: 'DELETE'}); toast('All results deleted.'); resultsList(); }
     catch (error) { toast(error.message, true); }
   }}, 'Clear all results');
-  page.replaceChildren(head('My Results', 'Your performance across practice and exams.', clear),
+  let filter = 'all';
+  const list = h('ul', {class: 'rows'});
+  const tabs = h('div', {class: 'tabs', role: 'tablist'}, [['all', 'All'], ['practice', 'Practice'], ['exam', 'Exams']]
+    .map(([key, label]) => h('button', {type: 'button', role: 'tab', class: `tab${key === 'all' ? ' on' : ''}`,
+      onclick: event => {
+        filter = key;
+        tabs.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t === event.currentTarget));
+        draw();
+      }}, label, h('em', {}, String(key === 'all' ? attempts.length : attempts.filter(a => (a.kind === 'exam') === (key === 'exam')).length)))));
+  function draw() {
+    const shown = attempts.filter(a => filter === 'all' || (a.kind === 'exam') === (filter === 'exam'));
+    list.replaceChildren(...(shown.length ? shown.map(a => attemptRow(a,
+      h('button', {type: 'button', class: 'button small danger-outline', 'aria-label': `Delete result for ${a.title}`,
+        onclick: () => deleteAttempt(a, resultsList)}, icon('trash'), 'Delete')))
+      : [h('li', {}, h('p', {class: 'muted'}, `No ${filter === 'exam' ? 'exam' : 'practice'} attempts yet.`))]));
+  }
+  draw();
+  page.replaceChildren(head('My Results', 'How you are doing across practice and exams.', clear),
     h('div', {class: 'stats'}, stat('Quizzes', stats.quizzes), stat('Examinations', stats.exams), stat('Average score', percent(stats.average)),
       stat('Highest score', percent(stats.highest)), stat('Overall marks', percent(stats.overall[0]?.percentage))),
     card('Score progression', lineChart(attempts)),
     h('div', {class: 'columns three'}, card('By difficulty', bars(stats.by_difficulty, capital)), card('By question type', bars(stats.by_type, k => KINDS[k])),
       card('By topic', bars(stats.by_topic))),
-    card('Recent attempts', h('ul', {class: 'rows'}, attempts.map(a => attemptRow(a,
-      h('button', {type: 'button', class: 'button small danger-outline', 'aria-label': `Delete result ${a.title}`, onclick: () => deleteAttempt(a, resultsList)}, 'Delete'))))));
+    h('section', {class: 'card'}, h('div', {class: 'card-head'}, h('h2', {}, 'All attempts'), tabs), list));
 }
 async function resultDetail(id) {
   const page = $('#page-results');
@@ -387,12 +552,13 @@ async function resultDetail(id) {
   const right = q => q.type === 'mcq' ? `(${'abcd'[q.correct]}) ${q.options[q.correct]}` : `${q.answer} ${q.unit}`.trim();
   const part = (label, text) => text ? h('div', {class: 'part'}, h('strong', {}, label), rich(text)) : null;
   page.replaceChildren(
-    head(a.title, `${KINDS[a.kind]} · ${capital(a.difficulty)} · ${when(a.created_at)}`, h('a', {class: 'button small ghost', href: '#results'}, '← All results'),
+    head(a.title, `${KINDS[a.kind]}, ${a.difficulty} difficulty. Attempted ${when(a.created_at)}.`,
+      h('a', {class: 'button small ghost', href: '#results'}, 'All results'),
       h('a', {class: 'button small', href: `#take/${a.set_id}`}, 'Try again'),
       h('button', {type: 'button', class: 'button small danger-outline', onclick: () => deleteAttempt(a, () => location.hash = 'results')}, 'Delete')),
     h('div', {class: 'stats'}, stat('Marks', `${a.score}/${a.total_marks}`), stat('Percentage', `${a.percentage}%`), stat('Correct', a.correct),
       stat('Partly correct', a.partial), stat('Incorrect', a.incorrect), stat('Unattempted', a.unattempted), stat('Time', a.time_taken ? duration(a.time_taken) : '—')),
-    h('p', {class: 'muted'}, `${plural(a.total_questions, 'question')} · Sources: ${a.documents.map(d => d.deleted ? `${d.name} (deleted)` : d.name).join(', ')}`),
+    h('p', {class: 'muted'}, `${plural(a.total_questions, 'question')}, from ${a.documents.map(d => d.deleted ? `${d.name} (deleted)` : d.name).join(', ')}.`),
     ...a.questions.map(q => h('article', {class: 'card question'},
       h('div', {class: 'question-head'}, h('b', {}, `Q${q.number}`), h('span', {class: `badge ${q.status}`}, capital(q.status)), h('span', {}, `${q.awarded}/${q.marks}`)),
       rich(q.question), q.type === 'mcq' ? h('ol', {type: 'a'}, q.options.map(o => h('li', {}, rich(o)))) : null,
@@ -436,9 +602,10 @@ pages.settings = async () => {
         try { await api('/api/account/restore', {method: 'POST', json: {key: key.value.trim()}}); location.hash = 'dashboard'; location.reload(); }
         catch (error) { toast(error.message, true); }
       }}, 'Use this key')),
-    h('section', {class: 'card config'}, h('h2', {}, 'System'),
+    h('section', {class: 'card config'}, h('h2', {}, 'This install'),
       h('p', {}, `Storage: ${status.storage}${status.persistent ? ' (permanent)' : ' (temporary: set DATABASE_URL)'}`),
-      h('p', {}, `AI model: ${status.configured ? 'connected' : 'not configured'} · Scanned-page reading: ${status.ocr_available ? 'available' : 'unavailable'}`),
+      h('p', {}, `AI model: ${status.configured ? 'connected' : 'not configured'}.`),
+      h('p', {}, `Reading scanned pages and photos: ${status.ocr_available ? 'available' : 'unavailable'}.`),
       h('p', {}, h('a', {href: '#results'}, 'Manage or clear saved results'))));
 };
 

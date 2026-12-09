@@ -1,0 +1,7 @@
+/* Self-hosted so the app loads without calling a third party. OFL, licences alongside. */
+@font-face{font-family:'DM Sans';src:url('dm-sans-latin-wght-normal.woff2') format('woff2-variations');
+  font-weight:100 1000;font-style:normal;font-display:swap}
+@font-face{font-family:'Fraunces';src:url('fraunces-latin-wght-normal.woff2') format('woff2-variations');
+  font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:'Fraunces';src:url('fraunces-latin-wght-italic.woff2') format('woff2-variations');
+  font-weight:100 900;font-style:italic;font-display:swap}

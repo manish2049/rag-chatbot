@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#f8f7f3" />
   <title>Notewise — Your notes, exam ready</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,900;1,600&display=swap" rel="stylesheet">
+  <link rel="preload" href="/static/vendor/fonts/dm-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/vendor/fonts/fraunces-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/vendor/fonts/fonts.css">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -15,30 +15,31 @@
 <div class="app-shell">
   <aside class="sidebar" id="sidebar">
     <a href="#dashboard" class="brand" aria-label="Notewise home"><span class="brand-mark">✳</span><span class="nav-text">note<span class="brand-light">wise</span></span></a>
-    <div class="side-label nav-text">YOUR WORKSPACE</div>
+    <div class="side-label nav-text">Workspace</div>
     <nav aria-label="Main">
-      <a class="nav-item" href="#dashboard" data-nav="dashboard" title="Dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"/></svg></span><span class="nav-text">Dashboard</span></a>
-      <a class="nav-item" href="#documents" data-nav="documents" title="My Documents"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="nav-text">My Documents</span></a>
-      <a class="nav-item" href="#practice" data-nav="practice" title="Practice"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/></svg></span><span class="nav-text">Practice</span></a>
-      <a class="nav-item" href="#exam" data-nav="exam" title="Create Exam Paper"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v17H7zM9 4V3h6v1M10 10h4M10 14h4M10 18h2"/></svg></span><span class="nav-text">Create Exam Paper</span></a>
-      <a class="nav-item" href="#results" data-nav="results" title="My Results"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6"/></svg></span><span class="nav-text">My Results</span></a>
-      <a class="nav-item" href="#settings" data-nav="settings" title="Settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></span><span class="nav-text">Settings</span></a>
+      <a class="nav-item" href="#dashboard" data-nav="dashboard" title="Dashboard"><span class="nav-icon"></span><span class="nav-text">Dashboard</span></a>
+      <a class="nav-item" href="#documents" data-nav="documents" title="My Documents"><span class="nav-icon"></span><span class="nav-text">My Documents</span></a>
+      <a class="nav-item" href="#practice" data-nav="practice" title="Practice"><span class="nav-icon"></span><span class="nav-text">Practice</span></a>
+      <a class="nav-item" href="#exam" data-nav="exam" title="Create Exam Paper"><span class="nav-icon"></span><span class="nav-text">Create Exam Paper</span></a>
+      <a class="nav-item" href="#results" data-nav="results" title="My Results"><span class="nav-icon"></span><span class="nav-text">My Results</span></a>
+      <a class="nav-item" href="#settings" data-nav="settings" title="Settings"><span class="nav-icon"></span><span class="nav-text">Settings</span></a>
     </nav>
+    <aside class="side-note nav-text"><span aria-hidden="true">✳</span><p id="sideTip"></p></aside>
     <button type="button" class="collapse" id="collapseButton" aria-label="Collapse sidebar"><span class="collapse-arrow">«</span><span class="nav-text">Collapse</span></button>
   </aside>
   <div class="scrim" id="scrim"></div>
   <main class="main">
     <header class="topbar">
       <button type="button" class="menu-button" id="menuButton" aria-label="Open menu" aria-expanded="false">☰</button>
-      <div class="breadcrumb">WORKSPACE <span>/</span> <strong id="crumb">DASHBOARD</strong></div>
-      <a class="ask-link" href="#ask">✳ Ask Notewise</a>
+      <nav class="breadcrumb" id="breadcrumb" aria-label="Breadcrumb"></nav>
+      <a class="ask-link" href="#ask" data-nav="ask">Ask Notewise</a>
     </header>
     <div class="content">
       <div class="notice" id="storageNotice" hidden></div>
       <section class="page" id="page-dashboard"></section>
       <section class="page" id="page-documents" hidden>
-        <header class="page-head"><h1>My Documents</h1><p>Your uploads stay here until you delete them.</p></header>
-        <label class="dropzone" id="dropzone"><input type="file" id="fileInput" accept=".pdf,image/png,image/jpeg,image/webp" multiple hidden><span class="upload-icon">↑</span><span class="drop-title">Drop your files here, or <b>browse files</b></span><span class="drop-subtitle">PDF, PNG, JPG or WEBP · up to 20 MB each</span></label>
+        <header class="page-head"><div><h1>My Documents</h1><p>Everything you upload stays here until you delete it, on any device you sign in from.</p></div></header>
+        <label class="dropzone" id="dropzone"><input type="file" id="fileInput" accept=".pdf,image/png,image/jpeg,image/webp" multiple hidden><span class="upload-icon">↑</span><span class="drop-title">Drop your notes here, or <b>browse files</b></span><span class="drop-subtitle">PDF, PNG, JPG or WEBP, up to 20 MB each</span></label>
         <div class="upload-feedback" id="uploadFeedback" role="status"></div>
         <div id="documentList"></div>
       </section>
@@ -49,12 +50,12 @@
       <section class="page" id="page-results" hidden></section>
       <section class="page" id="page-settings" hidden></section>
       <section class="page" id="page-ask" hidden>
-        <section class="chat-section"><div class="chat-header"><div><span class="chat-badge">✳</span><span><strong>Ask Notewise</strong><small>Your notes, your questions</small></span></div><span class="chat-tag"><i></i> STUDY ASSISTANT</span></div>
+        <section class="chat-section"><div class="chat-header"><div><span class="chat-badge">✳</span><span><strong>Ask Notewise</strong><small>Your notes, your questions</small></span></div><span class="chat-tag"><i></i> Reading your notes</span></div>
           <div class="chat-tools"><details id="chatDocs"><summary>Study material</summary><div></div></details><button type="button" class="button ghost" id="topicsButton">Important topics</button><a class="button ghost" href="#practice">Practise questions</a></div>
-          <div class="messages" id="messages" aria-live="polite"><div class="welcome-message"><div class="message-avatar">✳</div><div><strong>Hey there, ready to study?</strong><p>Ask me anything about your uploaded material. I’ll answer from your notes and show you where it came from.</p><span>LET’S MAKE PROGRESS TOGETHER ✨</span></div></div></div>
-          <form class="chat-form" id="chatForm"><input id="messageInput" placeholder="Ask a question about your notes..." autocomplete="off" aria-label="Ask a question about your notes"><button type="submit" id="sendButton" aria-label="Send message">↑</button></form><p class="chat-disclaimer">Answers are based on your uploaded materials. Always double-check important details.</p></section>
+          <div class="messages" id="messages" aria-live="polite"><div class="welcome-message"><div class="message-avatar">✳</div><div><strong>Ask away.</strong><p>Anything about your uploaded material — a definition, a number from a table, a formula. Every answer points back to the page it came from.</p></div></div></div>
+          <form class="chat-form" id="chatForm"><input id="messageInput" placeholder="Ask a question about your notes..." autocomplete="off" aria-label="Ask a question about your notes"><button type="submit" id="sendButton" aria-label="Send message">↑</button></form><p class="chat-disclaimer">Answers come from your uploaded material. Check anything important against the cited page.</p></section>
       </section>
-      <footer>MADE FOR CURIOUS MINDS <span>✳</span> KEEP GOING, YOU’RE DOING GREAT<button type="button" class="slide" id="slide" aria-label="A hidden slide"></button></footer>
+      <footer><span>✳</span> Made for curious minds. Keep going.<button type="button" class="slide" id="slide" aria-label="A hidden slide"></button></footer>
     </div>
   </main>
 </div>
