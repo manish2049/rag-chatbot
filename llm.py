@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 
 import httpx
 
@@ -124,3 +125,45 @@ async def complete(client: httpx.AsyncClient, messages: list[dict], numeric: boo
                 outcome = {"error": str(exc)}
             payload["messages"].append({"role": "tool", "tool_call_id": call.get("id"), "name": "calculate",
                                         "content": json.dumps(outcome)})
+
+
+# A backslash that was not doubled turns "\frac" into a form feed followed by "rac".
+LOST_BACKSLASH = {"\x08": "\\b", "\x0c": "\\f", "\t": "\\t", "\r": "\\r"}
+
+
+def _repair(value):
+    if isinstance(value, str):
+        return re.sub(r"[\x08\x0c\t\r](?=[a-zA-Z])", lambda m: LOST_BACKSLASH[m.group()], value)
+    if isinstance(value, list):
+        return [_repair(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _repair(v) for k, v in value.items()}
+    return value
+
+
+async def complete_json(client: httpx.AsyncClient, messages: list[dict]) -> dict:
+    """One structured request that must return a JSON object."""
+    key = os.getenv("OPENAI_API_KEY")
+    url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    payload = {"model": model, "messages": messages, "response_format": {"type": "json_object"}}
+    if "gemini" in model:
+        payload["reasoning_effort"] = os.getenv("NOTEWISE_REASONING_EFFORT", "medium")
+    else:
+        payload["temperature"] = 0.4
+    response = await _post(client, url, key, payload)
+    if response.status_code == 400:
+        payload.pop("response_format")
+        payload.pop("reasoning_effort", None)
+        response = await _post(client, url, key, payload)
+    if response.is_error:
+        raise _failure(response)
+    try:
+        choice = response.json()["choices"][0]
+        text = choice["message"]["content"].strip()
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text))
+        if not isinstance(data, dict):
+            raise ValueError
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise ModelError("The language model returned an unreadable response. Try again, or ask for fewer questions.") from exc
+    return _repair(data)

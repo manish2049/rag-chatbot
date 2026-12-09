@@ -19,8 +19,9 @@ ENV HF_HOME=/opt/notewise-models \
 RUN python -c "from vector_store import download_model; download_model()" \
     && chmod -R a+rX /opt/notewise-models
 ENV HF_HUB_OFFLINE=1
-COPY --chown=10001:10001 app.py ingest.py llm.py calc.py verify.py ./
+COPY --chown=10001:10001 *.py ./
 COPY --chown=10001:10001 public/ public/
 
+RUN mkdir -p /app/data && chown 10001:10001 /app/data
 USER 10001:10001
 CMD ["sh", "-c", "exec python -m uvicorn app:app --host 0.0.0.0 --port \"${PORT:-10000}\" --workers 1"]

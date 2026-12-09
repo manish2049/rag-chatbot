@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+import tests  # noqa: F401
 from app import NOT_FOUND, app
 from tests.corpus import PHYSICS, QUESTIONS, REPORT, pdf
 

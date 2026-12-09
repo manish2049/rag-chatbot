@@ -56,6 +56,15 @@
     return -1;
   }
 
+  // Extracted notes write exponents as 10^23 and subscripts as H_2O, outside any LaTeX.
+  function scriptAt(text, i) {
+    const match = text.slice(i).match(/^([\^_])(?:\{([^{}\n]{1,12})\}|(-?\d+))/);
+    if (!match) return null;
+    const before = text.slice(Math.max(0, i - 8), i);
+    const fits = match[1] === '^' ? /[A-Za-z0-9)\]]$/.test(before) : /(^|[^A-Za-z0-9_])[A-Za-z]{1,2}$|\)$/.test(before);
+    return fits ? Object.assign([match[0].length, match[1] === '^' ? 'sup' : 'sub', match[2] || match[3]]) : null;
+  }
+
   // Replace math and citations with placeholders so Markdown cannot mangle "_", "*" or "\".
   function protect(text, store) {
     const keep = item => MARK + (store.push(item) - 1) + END;
@@ -71,6 +80,9 @@
         const tex = inner && (inner[1] || inner[2]);
         out += tex && /\\[a-zA-Z]+|[\^_]/.test(tex) ? keep({math: tex, display: false}) : match[0];
         i += match[0].length;
+      } else if (/^[\^_]/.test(rest) && (match = scriptAt(text, i))) {
+        out += keep({html: `<${match[1]}>${escapeHtml(match[2])}</${match[1]}>`});
+        i += match[0];
       } else if ((match = rest.match(/^\[(S\d+)\]/))) {
         out += keep({cite: match[1]});
         i += match[0].length;
@@ -133,6 +145,7 @@
     const prepared = protect(String(text).replace(/[]/g, ''), store);
     return markdown(libs.markdownit).render(prepared).replace(/(\d+)/g, (_, index) => {
       const item = store[Number(index)];
+      if (item.html) return item.html;
       if (item.cite) {
         const number = item.cite.slice(1);
         return sourceIds.includes(item.cite)

@@ -1,4 +1,7 @@
-"""Session-scoped hybrid (BM25 keyword + vector) search over passages from uploaded documents."""
+"""Hybrid (BM25 keyword + vector) search index.
+
+The index lives in memory and is rebuilt from the database's stored text and embeddings (see library.py).
+"""
 import os
 import re
 import sqlite3
@@ -90,7 +93,7 @@ class PassageIndex:
         self.model = StaticModel.from_pretrained(os.getenv("NOTEWISE_MODEL_DIR") or download_model())
         self.max_documents = max_documents
         self.lock = Lock()
-        # A private temporary database gives one worker a bounded-memory, disposable index.
+        # A disposable index: the durable copy of every passage and embedding is in db.py.
         self.db = sqlite3.connect("", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.enable_load_extension(True)
@@ -123,6 +126,49 @@ class PassageIndex:
                                   (name, digest)).fetchone()
         return dict(row) if row else None
 
+    def embed(self, chunks):
+        """Return (page, text, embedding bytes or None) for every searchable chunk."""
+        rows = []
+        for start in range(0, len(chunks), 64):
+            batch = chunks[start:start + 64]
+            vectors = self.model.encode([chunk["text"] for chunk in batch])
+            for chunk, vector in zip(batch, vectors, strict=True):
+                # Unknown-only text can encode to zero; its cosine distance is undefined.
+                data = vector.astype("float32").tobytes() if vector.any() else None
+                if data or terms(chunk["text"]):
+                    rows.append((chunk["page"], chunk["text"], data))
+        return rows
+
+    def _insert(self, doc_id, rows):
+        for page, text, vector in rows:
+            chunk_id = self.db.execute("INSERT INTO chunks (document_id, page, text) VALUES (?, ?, ?)",
+                                       (doc_id, page, text)).lastrowid
+            self.db.execute("INSERT INTO keywords (rowid, terms) VALUES (?, ?)", (chunk_id, " ".join(terms(text))))
+            if vector:
+                self.db.execute("INSERT INTO passages (document_id, chunk_id, embedding) VALUES (?, ?, ?)",
+                                (doc_id, chunk_id, vector))
+
+    def has(self, doc_id) -> bool:
+        with self.lock:
+            return bool(self.db.execute("SELECT 1 FROM documents WHERE id = ?", (doc_id,)).fetchone())
+
+    def load(self, doc_id, name, rows):
+        """Index a stored document without embedding it again."""
+        with self.lock, self.db:
+            if self.db.execute("SELECT 1 FROM documents WHERE id = ?", (doc_id,)).fetchone():
+                return
+            self.db.execute("INSERT INTO documents VALUES (?, ?, NULL, 0, 0)", (doc_id, name))
+            self._insert(doc_id, rows)
+
+    def remove(self, doc_id):
+        with self.lock, self.db:
+            ids = [r[0] for r in self.db.execute("SELECT id FROM chunks WHERE document_id = ?", (doc_id,))]
+            for chunk_id in ids:
+                self.db.execute("DELETE FROM keywords WHERE rowid = ?", (chunk_id,))
+            self.db.execute("DELETE FROM passages WHERE document_id = ?", (doc_id,))
+            self.db.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
+            self.db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+
     def add_documents(self, documents):
         """Each document is (name, chunks, pages) with an optional content hash."""
         result = []
@@ -143,24 +189,10 @@ class PassageIndex:
                 doc_id = uuid.uuid4().hex
                 characters = sum(len(c["text"]) for c in chunks)
                 self.db.execute("INSERT INTO documents VALUES (?, ?, ?, ?, ?)", (doc_id, name, digest, pages, characters))
-                indexed = 0
-                for start in range(0, len(chunks), 64):
-                    batch = chunks[start:start + 64]
-                    vectors = self.model.encode([chunk["text"] for chunk in batch])
-                    for chunk, vector in zip(batch, vectors, strict=True):
-                        words = terms(chunk["text"])
-                        # Unknown-only text can encode to zero; its cosine distance is undefined.
-                        if not words and not vector.any():
-                            continue
-                        chunk_id = self.db.execute("INSERT INTO chunks (document_id, page, text) VALUES (?, ?, ?)",
-                                                   (doc_id, chunk["page"], chunk["text"])).lastrowid
-                        self.db.execute("INSERT INTO keywords (rowid, terms) VALUES (?, ?)", (chunk_id, " ".join(words)))
-                        if vector.any():
-                            self.db.execute("INSERT INTO passages (document_id, chunk_id, embedding) VALUES (?, ?, ?)",
-                                            (doc_id, chunk_id, vector.astype("float32").tobytes()))
-                        indexed += 1
-                if not indexed:
+                rows = self.embed(chunks)
+                if not rows:
                     raise NoSearchableText(f"{name}: no text could be indexed. Try a clearer document with English text.")
+                self._insert(doc_id, rows)
                 result.append({"id": doc_id, "name": name, "pages": pages, "characters": characters})
         return result
 

@@ -1,11 +1,6 @@
 **
 !Dockerfile
 !requirements.txt
-!app.py
+!*.py
 !public/
 !public/**
-!vector_store.py
-!ingest.py
-!llm.py
-!calc.py
-!verify.py

@@ -5,6 +5,8 @@ from unittest.mock import patch
 import pymupdf as fitz
 import httpx
 
+import library
+import tests  # noqa: F401  (temporary data folder)
 from app import app
 from vector_store import NoSearchableText
 
@@ -53,13 +55,14 @@ class VectorRetrievalTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(empty_query.status_code, 400)
 
                 # Fail the second document during indexing, after the first insert.
-                app.state.index.max_documents = 4
+                app.state.index.max_documents = 4  # the in-memory index already holds both uploads
                 with self.assertRaises(NoSearchableText):
                     app.state.index.add_documents([
                         ("valid", [{"page": 1, "text": pages[0]}], 1),
                         ("unsearchable", [{"page": 1, "text": "💡"}], 1),
                     ])
-                await upload("third.pdf", pdf(pages[1]))
-                await upload("fourth.pdf", pdf(pages[1]))
-                full = await client.post("/api/upload", files={"files": ("extra.pdf", pdf(pages[0]))})
+                with patch.object(library, "MAX_DOCS", 4):
+                    await upload("third.pdf", pdf(pages[1]))
+                    await upload("fourth.pdf", pdf(pages[1]))
+                    full = await client.post("/api/upload", files={"files": ("extra.pdf", pdf(pages[0]))})
                 self.assertEqual(full.status_code, 400)

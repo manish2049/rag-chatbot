@@ -2,11 +2,21 @@
 
 **[Open Notewise in your browser](https://notewise-study.onrender.com/)**
 
-Notewise turns your class notes into exam practice. Upload a PDF or a photo of your notes to get multiple-choice questions, theory questions, or a list of topics to revise. If your notes contain enough formulas and values, you can also get numerical problems with worked solutions.
+Notewise turns your class notes into exam practice.
 
-You can ask follow-up questions about the material. Each question is searched two ways at once: by meaning (a local Model2Vec model with the sqlite-vec vector database) and by exact words and numbers (BM25 keyword ranking with SQLite FTS5). The two rankings are merged with Reciprocal Rank Fusion, duplicates are removed, and up to eight passages go to Gemini with recent chat messages. Practice modes instead take passages spread across every uploaded file.
+- **My Documents** keeps your PDFs and images until you delete them.
+- **Practice** offers multiple choice, numerical and theory questions at three difficulty levels, marked in the app.
+- **Create Exam Paper** builds 30-mark mid-semester and 50-mark end-semester papers, with PDF question paper, answer key and solutions.
+- **My Results** records every attempt, with charts; delete one or all.
+- **Ask Notewise** answers questions from your notes with citations.
 
-Arithmetic that Gemini requests runs in Python, math and tables are rendered in the chat, and you can open the supporting passage behind each citation. Numbers that match neither a retrieved passage nor a calculation are listed for you to check.
+Search combines meaning (Model2Vec + sqlite-vec) with exact words and numbers (BM25, SQLite FTS5), merged by Reciprocal Rank Fusion. Numerical answers are computed in Python, not taken from the model.
+
+## Permanent storage
+
+Set `DATABASE_URL` to a Postgres connection string (for example a free [Neon](https://neon.tech) database) to keep data permanently. Without it, data is saved to `data/notewise.db` (set `NOTEWISE_DATA_DIR` to move it), which survives restarts on your own computer but **not** on Render's free plan. Tables are created and migrated at startup. The search index is rebuilt from stored embeddings when needed.
+
+There are no logins: each browser holds a private access key (Settings → Your account).
 
 ## Running and testing
 
@@ -23,6 +33,7 @@ The `OPENAI_*` names refer to the OpenAI-compatible request format; the hosted a
 
 - **Reading and searching notes.** Blurry photos, handwriting, and equations can be misread, and complex tables (merged cells, no borders with long text) can lose structure. OCR and the embedding model are set up for English. Search can return related passages that do not answer the question. Double-check formulas and exact terminology against the cited pages.
 - **Accuracy.** Answers can contain mistakes. Python makes the arithmetic exact, but the model can still choose the wrong values or formula, and the number check cannot tell whether a real number was used in the wrong place. Suggested topics reflect the uploaded material. Check your syllabus when deciding what to revise.
-- **Upload limits.** You can upload up to 10 PDF, PNG, JPEG, or WebP files at once, up to 20 MB each. PDFs can have up to 80 pages and must open without a password.
-- **Temporary storage.** The service holds up to 30 documents across all users. A restart clears them, so keep your original notes.
-- **AI availability.** Everyone using the hosted app shares its Gemini quota. If the quota runs out or Gemini is busy, question generation may be temporarily unavailable.
+- **Upload limits.** Up to 10 files at once, 20 MB and 80 PDF pages each, 30 documents per browser, and 300 MB in total (`NOTEWISE_MAX_STORAGE_MB`).
+- **Access.** Anyone who can open the site can use it, which spends your Gemini quota and storage. Losing the browser's cookies without a saved access key loses access to that data.
+- **PDF math.** Downloaded PDFs write fractions on one line, such as (1/2)mv². Printing from the browser keeps full equation layout.
+- **AI availability.** Everyone using the hosted app shares its Gemini quota.

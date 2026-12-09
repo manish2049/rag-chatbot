@@ -35,6 +35,15 @@ test('money, percentages and ordinary text are left alone', () => {
   }
 });
 
+test('plain exponents and subscripts from notes are raised and lowered', () => {
+  const out = html('10^23 and H_2O, m_1, v^2; keep snake_case, file_2024 and `a^2`.');
+  assert.match(out, /10<sup>23<\/sup>/);
+  assert.match(out, /H<sub>2<\/sub>O/);
+  assert.match(out, /m<sub>1<\/sub>/);
+  assert.match(out, /snake_case, file_2024/);
+  assert.match(out, /<code>a\^2<\/code>/);
+});
+
 test('symbols written without delimiters become characters', () => {
   assert.match(visible(html('3 \\times 4 \\approx 12')), /3 × 4 ≈ 12/);
 });
