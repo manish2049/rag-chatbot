@@ -196,5 +196,27 @@ class BackgroundTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("several times", documents[0]["error"])
 
 
+class FreshPageTest(unittest.IsolatedAsyncioTestCase):
+    async def test_browsers_always_get_the_current_scripts(self):
+        import hashlib
+        import re
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            page = await client.get("/")
+            self.assertEqual(page.headers["cache-control"], "no-cache")
+            self.assertIn("notewise_key=", page.headers.get("set-cookie", ""))  # a new visitor still gets a key
+            assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)
+            own = [a for a in assets if not a.startswith("/static/vendor/") and a.split("?")[0].endswith((".js", ".css"))]
+            self.assertTrue(any(a.startswith("/static/pages.js?v=") for a in own))
+            for asset in own:
+                path, version = asset.split("?v=")
+                with open("public/" + path.removeprefix("/static/"), "rb") as file:
+                    self.assertEqual(version, hashlib.sha256(file.read()).hexdigest()[:12])
+                response = await client.get(asset)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("immutable", response.headers["cache-control"])
+            self.assertEqual((await client.get("/static/core.js")).headers["cache-control"], "no-cache")
+
+
 if __name__ == "__main__":
     unittest.main()

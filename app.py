@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -13,7 +14,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -215,9 +216,35 @@ async def chat(request: ChatRequest, http_request: Request, user: dict = Depends
 if (ROOT / 'public').exists():
     app.mount('/static', StaticFiles(directory=ROOT / 'public'), name='static')
 
+
+def versioned_index() -> str:
+    """index.html with a content hash on every script and stylesheet, so a deploy reaches browsers at once."""
+    def stamp(match: re.Match) -> str:
+        asset = ROOT / 'public' / match[1]
+        if not asset.is_file():
+            return match[0]
+        return f'/static/{match[1]}?v={hashlib.sha256(asset.read_bytes()).hexdigest()[:12]}'
+    return re.sub(r'/static/([\w./-]+\.(?:js|css))', stamp, (ROOT / 'public' / 'index.html').read_text())
+
+
+@app.middleware('http')
+async def caching(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith('/static/'):
+        if request.query_params.get('v'):
+            response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'  # the URL changes with the file
+        elif path.startswith('/static/vendor/'):
+            response.headers['Cache-Control'] = 'public, max-age=604800'
+        else:
+            response.headers['Cache-Control'] = 'no-cache'  # always check for a newer copy
+    return response
+
+
 @app.get('/')
 def index(request: Request):
-    page = FileResponse(ROOT / 'public' / 'index.html')
+    # Never served from a stale cache: it names the current version of every script.
+    page = HTMLResponse(versioned_index(), headers={'Cache-Control': 'no-cache'})
     if not request.cookies.get(COOKIE):  # Issue the private key before the page starts calling the API.
         current_user(request, page)
     return page
