@@ -107,7 +107,33 @@ const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const KINDS = {mcq: 'MCQ', numerical: 'Numerical', theory: 'Theory', exam: 'Examination'};
 const readyDocuments = () => state.documents.filter(d => d.status === 'ready');
-async function loadDocuments() { state.documents = (await api('/api/documents')).documents; return state.documents; }
+async function loadDocuments() {
+  state.documents = (await api('/api/documents')).documents;
+  watchProcessing();
+  return state.documents;
+}
+// Uploads are read on the server in the background. While any are, check every few seconds and say when each is done.
+let watching = null;
+function watchProcessing() {
+  if (watching || !state.documents.some(d => d.status === 'processing')) return;
+  watching = setInterval(async () => {
+    const before = new Map(state.documents.map(d => [d.id, d.status]));
+    try { state.documents = (await api('/api/documents')).documents; } catch { return; }
+    const finished = state.documents.filter(d => before.get(d.id) === 'processing' && d.status !== 'processing');
+    for (const d of finished) {
+      if (d.status === 'ready') toast(`${d.name} is ready.`);
+      else toast(d.error || `${d.name} could not be read.`, true);
+    }
+    const changed = finished.length || state.documents.length !== before.size;
+    if (changed && !$('#page-documents').hidden) renderDocuments();
+    if (!state.documents.some(d => d.status === 'processing')) {
+      clearInterval(watching);
+      watching = null;
+      const feedback = $('#uploadFeedback');
+      if (feedback?.textContent.startsWith('Reading ')) feedback.textContent = '';
+    }
+  }, 2500);
+}
 
 function empty(title, text, link, linkText) {
   return h('div', {class: 'empty'}, h('strong', {}, title), h('p', {}, text),

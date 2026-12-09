@@ -39,6 +39,9 @@ MIGRATIONS = [[
        question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE, choice INTEGER,
        final TEXT NOT NULL, text TEXT NOT NULL, awarded REAL NOT NULL, status TEXT NOT NULL, feedback TEXT NOT NULL,
        PRIMARY KEY (attempt_id, question_id))""",
+], [
+    # How many times a document has started processing, so a file that keeps crashing the server stops retrying.
+    "ALTER TABLE documents ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
 ]]
 
 

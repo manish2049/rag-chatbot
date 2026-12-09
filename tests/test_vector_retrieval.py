@@ -5,6 +5,8 @@ from unittest.mock import patch
 import pymupdf as fitz
 import httpx
 
+from tests import settled
+
 import library
 import tests  # noqa: F401  (temporary data folder)
 from app import app
@@ -33,7 +35,9 @@ class VectorRetrievalTest(unittest.IsolatedAsyncioTestCase):
             ) as client:
                 async def upload(name, content):
                     response = await client.post("/api/upload", files={"files": (name, content, "application/pdf")})
-                    return response.raise_for_status().json()["documents"][0]["id"]
+                    document_id = response.raise_for_status().json()["documents"][0]["id"]
+                    await settled(client)
+                    return document_id
 
                 notes = await upload("study.pdf", pdf(*pages))
                 other = await upload("unselected.pdf", pdf(*([question + " In hospitals alongside other healthcare professionals."] * 12)))

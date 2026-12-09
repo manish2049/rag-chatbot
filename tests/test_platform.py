@@ -16,6 +16,7 @@ from app import app
 from pdfs import rich
 from questions import matches, plan_marks
 from tests.corpus import PHYSICS, REPORT, pdf
+from tests import settled
 from tests.fake_gemini import respond
 
 
@@ -112,7 +113,9 @@ class PlatformTest(unittest.IsolatedAsyncioTestCase):
 
     async def upload(self, *files):
         response = await self.client.post("/api/upload", files=[("files", f) for f in files])
-        return response.raise_for_status().json()["documents"]
+        ids = [d["id"] for d in response.raise_for_status().json()["documents"]]
+        current = {d["id"]: d for d in await settled(self.client)}
+        return [current[i] for i in ids]
 
     async def practice(self, ids, kind, count=3, difficulty="medium"):
         return await self.post("/api/sets/practice", {"type": kind, "document_ids": ids, "count": count, "difficulty": difficulty})
@@ -161,6 +164,7 @@ class PlatformTest(unittest.IsolatedAsyncioTestCase):
         mixed = await self.client.post("/api/upload", files=[("files", ("a.pdf", pdf(PHYSICS))), ("files", ("b.pdf", b"%PDF broken"))])
         self.assertEqual(mixed.status_code, 200)
         self.assertIn("could not read", mixed.json()["warnings"][0])
+        await settled(self.client)
         statuses = {d["name"]: d["status"] for d in (await self.get("/api/documents"))["documents"]}
         self.assertEqual(statuses, {"a.pdf": "ready", "b.pdf": "failed"})
         with patch.object(library, "MAX_DOCS", 2):

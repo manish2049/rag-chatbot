@@ -1,13 +1,12 @@
 """Study assistant API: extract study material, retrieve relevant passages, and generate practice."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
-import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Lock
 from typing import Literal
 
 import httpx
@@ -22,6 +21,7 @@ import library
 import study
 from accounts import COOKIE, current_user
 from db import Database
+from ingest import PDF_LOCK, ocr_available
 from llm import ModelError, complete
 from questions import DIFFICULTY
 from vector_store import DocumentUnavailable, NoSearchableText, PassageIndex
@@ -32,21 +32,24 @@ log = logging.getLogger("notewise")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.db = Database()
-    # A document interrupted mid-processing by a restart is marked failed, never left half done.
-    app.state.db.query("UPDATE documents SET status = 'failed', error = 'Processing was interrupted. Upload it again.' "
-                       "WHERE status = 'processing'")
+    db = app.state.db = Database()
     index = PassageIndex(1_000_000)  # Document limits are enforced per user in library.py.
     app.state.index = index
-    # PyMuPDF is not thread safe, so documents are read one at a time, off the event loop.
-    app.state.extract_lock = Lock()
+    # PyMuPDF is not thread safe: one lock guards it everywhere (see ingest.py).
+    app.state.extract_lock = PDF_LOCK
+    # Uploads are read in the background; documents a restart interrupted are picked up again.
+    jobs, workers = library.start_workers(db, index, int(os.getenv("NOTEWISE_WORKERS", "2")))
+    app.state.jobs = jobs
     try:
         async with httpx.AsyncClient(timeout=120) as client:
             app.state.client = client
             yield
     finally:
+        jobs.close()
+        for worker in workers:
+            await asyncio.to_thread(worker.join, 10)
         index.close()
-        app.state.db.close()
+        db.close()
 
 
 app = FastAPI(title="Study RAG", lifespan=lifespan)
@@ -60,7 +63,7 @@ ROOT = Path(__file__).parent
 def status(request: Request):
     db = request.app.state.db
     # A hosted container's own disk is wiped on restart, so only a database counts as permanent there.
-    return {"configured": bool(os.getenv("OPENAI_API_KEY")), "ocr_available": bool(shutil.which("tesseract")),
+    return {"configured": bool(os.getenv("OPENAI_API_KEY")), "ocr_available": ocr_available(),
             "retrieval": "hybrid: fts5-bm25 + sqlite-vec", "storage": "postgres" if db.postgres else "local file",
             "persistent": db.postgres or not os.getenv("RENDER")}
 

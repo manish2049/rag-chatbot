@@ -7,6 +7,7 @@ from unittest.mock import patch
 import httpx
 
 import tests  # noqa: F401
+from tests import settled
 from app import NOT_FOUND, app
 from tests.corpus import PHYSICS, QUESTIONS, REPORT, pdf
 
@@ -46,6 +47,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         self.files = [("files", ("report.pdf", pdf(REPORT))), ("files", ("physics.pdf", pdf(PHYSICS)))]
         response = await self.client.post("/api/upload", files=self.files)
         self.ids = [d["id"] for d in response.raise_for_status().json()["documents"]]
+        await settled(self.client)
 
     async def asyncTearDown(self):
         await app.state.client.aclose()
