@@ -19,6 +19,7 @@ const ICONS = {
   eye: '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>',
   check: '<path d="M5 13l4 4L19 7"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16"/>',
 };
 function icon(name, className = 'icon') {
   const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -160,7 +161,10 @@ $('#menuButton').addEventListener('click', () => {
 $('#scrim').addEventListener('click', closeMenu);
 function setCollapsed(value) {
   document.body.classList.toggle('collapsed', value);
-  $('#collapseButton').setAttribute('aria-label', value ? 'Expand sidebar' : 'Collapse sidebar');
+  const label = value ? 'Show sidebar' : 'Hide sidebar';
+  $('#collapseText').textContent = label;
+  $('#collapseButton').setAttribute('aria-label', label);
+  $('#collapseButton').title = label;  // the only label left once the sidebar is narrow
 }
 // One of these shows at the foot of the sidebar, changing with the day.
 const TIPS = ['Testing yourself beats rereading. Even getting it wrong helps it stick.',
@@ -168,8 +172,8 @@ const TIPS = ['Testing yourself beats rereading. Even getting it wrong helps it 
   'Check every number against the page it came from. Notewise shows you where.',
   'Stuck on a topic? Put it in the topic box and practise only that.',
   'Sit the paper before you open the answer key. It is worth more that way.'];
+$('.collapse-icon').replaceChildren(icon('sidebar'));
 document.querySelectorAll('.nav-item[data-nav]').forEach(link => link.querySelector('.nav-icon')?.replaceChildren(icon(link.dataset.nav)));
-$('.ask-link').prepend(icon('ask'));
 $('#sideTip').textContent = TIPS[Math.floor(Date.now() / 864e5) % TIPS.length];
 try { setCollapsed(localStorage.getItem('notewise.collapsed') === '1'); } catch { /* private window */ }
 $('#collapseButton').addEventListener('click', () => {

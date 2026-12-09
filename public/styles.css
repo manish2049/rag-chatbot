@@ -41,8 +41,6 @@ button,input,select,textarea{font:inherit;color:inherit}
   padding:10px 11px;border-radius:var(--r-sm);position:relative}
 .icon{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;display:block;flex-shrink:0}
 .button .icon{width:15px;height:15px}
-.ask-link{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;flex-shrink:0}
-.ask-link .icon{width:16px;height:16px}
 .nav-item svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;
   stroke-linejoin:round;display:block;flex-shrink:0;opacity:.75}
 .nav-item:hover{background:var(--sunk)}
@@ -55,24 +53,21 @@ button,input,select,textarea{font:inherit;color:inherit}
 .collapse{margin-top:auto;border:0;background:none;color:var(--faint);font-size:13px;cursor:pointer;display:flex;
   gap:12px;padding:10px 11px;align-items:center;border-radius:var(--r-sm)}
 .collapse:hover{background:var(--sunk);color:var(--ink-soft)}
-.collapse-arrow{width:19px;text-align:center;font-size:15px}
+.collapse-icon{display:block;color:var(--faint)}
+.collapse-icon .icon{width:19px;height:19px}
 body.collapsed .sidebar{width:72px;padding-left:14px;padding-right:14px}
 body.collapsed .nav-text,body.collapsed .side-label{display:none}
 body.collapsed .brand{justify-content:center;padding:0;margin-bottom:34px}
 body.collapsed .nav-item,body.collapsed .collapse{justify-content:center;padding:11px 0}
-body.collapsed .collapse-arrow{transform:scaleX(-1)}
 
 .main{flex:1;min-width:0;display:flex;flex-direction:column}
 .topbar{height:62px;display:flex;align-items:center;gap:14px;padding:0 40px;border-bottom:1px solid var(--line)}
 .menu-button{display:none;border:0;background:none;font-size:21px;cursor:pointer;padding:4px 6px;border-radius:6px}
-.breadcrumb{font-size:13px;color:var(--muted);margin-right:auto;display:flex;align-items:center;gap:9px;min-width:0}
+.breadcrumb{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:9px;min-width:0}
 .breadcrumb a{border-radius:5px;padding:2px 1px}
 .breadcrumb a:hover{color:var(--clay)}
 .breadcrumb span{color:var(--line)}
 .breadcrumb strong{font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ask-link{font-size:13px;font-weight:500;color:var(--sage);background:var(--sage-wash);border-radius:999px;
-  padding:7px 15px;transition:background .15s}
-.ask-link:hover{background:var(--sage-edge)}
 .content{max-width:1080px;width:100%;margin:0 auto;padding:34px 40px 40px;flex:1}
 .scrim{display:none}
 
@@ -465,7 +460,7 @@ footer{border-top:1px solid var(--line);margin-top:40px;padding:18px 0 0;display
 footer span{color:var(--clay-edge);font-size:14px}
 .slide{margin-left:auto;width:24px;height:24px;border:0;background:none;padding:0;cursor:pointer;display:grid;
   place-items:center}
-.slide::after{content:'';width:7px;height:7px;border-radius:50%;background:var(--clay-edge);transition:.3s}
+.slide::after{content:'';width:7px;height:7px;border-radius:50%;background:#d9b5a6;transition:.3s}
 .slide:hover::after,.slide:focus-visible::after{background:#7a0c0c;transform:scale(1.25)}
 
 /* ---------- the title card ---------- */
