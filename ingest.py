@@ -292,34 +292,40 @@ def _pause_remote(seconds: float) -> None:
 
 def _remote_text(png: bytes) -> str | None:
     """The page's text from the language model, or None when it could not be read that way."""
+    from llm import FALLBACK_STATUSES, models
+
     url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
-    model = os.getenv("NOTEWISE_OCR_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    primary = os.getenv("NOTEWISE_OCR_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     image = "data:image/png;base64," + base64.b64encode(png).decode()
-    payload = {"model": model, "messages": [{"role": "user", "content": [
-        {"type": "text", "text": OCR_PROMPT}, {"type": "image_url", "image_url": {"url": image}}]}]}
-    if "gemini" in model:
-        payload["reasoning_effort"] = "low"
-    else:
-        payload["temperature"] = 0
     headers = {"Authorization": f"Bearer {os.getenv('OPENAI_API_KEY')}"}
     response = None
-    for attempt in range(4):
-        try:
-            response = _http().post(url, headers=headers, json=payload)
-        except httpx.HTTPError as exc:
-            log.warning("model OCR unreachable: %s", exc)
-            _pause_remote(120)
-            return None
-        if response.status_code == 400 and "reasoning_effort" in payload:
-            payload.pop("reasoning_effort")
-            continue
-        if response.status_code not in (429, 500, 502, 503, 504):
+    for model in models(primary):  # an overloaded model hands over to the next one
+        payload = {"model": model, "messages": [{"role": "user", "content": [
+            {"type": "text", "text": OCR_PROMPT}, {"type": "image_url", "image_url": {"url": image}}]}]}
+        if "gemini" in model:
+            payload["reasoning_effort"] = "low"
+        else:
+            payload["temperature"] = 0
+        for attempt in range(4):
+            try:
+                response = _http().post(url, headers=headers, json=payload)
+            except httpx.HTTPError as exc:
+                log.warning("model OCR unreachable: %s", exc)
+                _pause_remote(120)
+                return None
+            if response.status_code == 400 and "reasoning_effort" in payload:
+                payload.pop("reasoning_effort")
+                continue
+            if response.status_code not in (429, 500, 502, 503, 504):
+                break
+            retry_after = response.headers.get("retry-after", "")
+            delay = float(retry_after) if retry_after.isdigit() else 2.0 * 2 ** attempt
+            if delay > 20 or attempt == 3:
+                break
+            time.sleep(delay)
+        if response.status_code not in FALLBACK_STATUSES:
             break
-        retry_after = response.headers.get("retry-after", "")
-        delay = float(retry_after) if retry_after.isdigit() else 2.0 * 2 ** attempt
-        if delay > 20 or attempt == 3:
-            break
-        time.sleep(delay)
+        log.warning("model OCR with %s failed: %s", model, response.status_code)
     if response is None or response.is_error:
         code = response.status_code if response is not None else 0
         log.warning("model OCR failed: %s %s", code, response.text[:300] if response is not None else "")
